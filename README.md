@@ -26,7 +26,7 @@
   <img src="https://img.shields.io/badge/pandas-150458?style=flat-square&logo=pandas&logoColor=white"/>
   <img src="https://img.shields.io/badge/NumPy-013243?style=flat-square&logo=numpy&logoColor=white"/>
   <img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white"/>
-  <img src="https://img.shields.io/badge/Claude%20API-D97757?style=flat-square&logo=anthropic&logoColor=white"/>
+  <img src="https://img.shields.io/badge/Claude%20API-planned-D97757?style=flat-square&logo=anthropic&logoColor=white"/>
 </p>
 
 </div>
@@ -36,7 +36,9 @@
 
 **AgentProcure** is an end-to-end procurement decision-intelligence system that turns a raw **Bill of Materials (BOM)** into actionable sourcing recommendations. Upload a BOM and the platform automatically **classifies** every component, **ranks** approved suppliers, **forecasts** landed cost, **scores** supply risk, and **optimizes** a sourcing plan across competing objectives (cost vs. risk) — all in an interactive **Streamlit** dashboard backed by a **PostgreSQL** procurement dataset.
 
-It combines classical machine learning (**Random Forest, K-Means, SVM**), multi-criteria decision analysis (**TOPSIS**), time-series forecasting (**ARIMA** on live **FRED** commodity prices), and the **Claude API** into a single buyer-facing workflow.
+It combines classical machine learning (**Random Forest, K-Means, SVM**), multi-criteria decision analysis (**TOPSIS**), and time-series forecasting (**ARIMA** on live **FRED** commodity prices) into a single buyer-facing workflow.
+
+> **On the name:** today the pipeline is classical ML end-to-end. The **Claude-driven agent orchestrator** that makes *"AgentProcure"* literal — interpreting a buyer's goal and calling the modules as tools — is the headline item on the [Roadmap](#roadmap) (Stage 2.5); the Claude API is not yet wired in.
 
 <div align="center">
 
@@ -95,8 +97,8 @@ flowchart LR
 |:--|:--|
 | 🐍 **Language** | Python |
 | 🤖 **ML / Analytics** | scikit-learn — **Random Forest**, **K-Means**, **SVM** · **TOPSIS** · **ARIMA** |
-| 🗄️ **Data** | PostgreSQL · pandas · NumPy |
-| 🌐 **External APIs** | **Claude API** (Anthropic) · **FRED API** (commodity prices) |
+| 🗄️ **Data** | PostgreSQL / SQLite · pandas · NumPy |
+| 🌐 **External APIs** | **FRED API** (real commodity prices) · **Claude API** *(planned — the agent orchestrator, see Roadmap)* |
 | 📊 **Frontend** | Streamlit · Plotly · streamlit-authenticator |
 | ⚡ **Mock ERP** | FastAPI · Uvicorn |
 
@@ -306,6 +308,22 @@ FRED_API_KEY=
 ```
 
 </details>
+
+<!-- ░░░░░░░░░░░░░░░░░░░░░░░░ ROADMAP ░░░░░░░░░░░░░░░░░░░░░░░░ -->
+<a id="roadmap"></a>
+## 🗺️ Roadmap
+
+The corrections above make the current pipeline *defensible*; the items below
+make **AgentProcure** live up to its name. They are tracked in priority order:
+
+| Stage | Upgrade | Why it matters |
+|:--|:--|:--|
+| **2.5 — Agent orchestrator** ⭐ | A **Claude-driven** loop that reads a buyer's natural-language goal, calls the five modules as **tools**, and returns a recommendation whose every number traces back to a tool result. | This is the feature that makes the *"agent"* in AgentProcure literal — today the badge is *planned*, not shipped. |
+| **2.2 — Real risk signals** | Replace the synthetic risk label with a transparent composite of *real* PO-history signals (single-source HHI, lead-time variance, OTIF, price volatility, geographic concentration). | The single biggest credibility upgrade — see [Data & Evaluation Caveats](#-data--evaluation-caveats). |
+| **2.3 — Explainability (SHAP)** | Per-prediction SHAP explanations for the classifier and risk model, surfaced in the dashboard. | Stakeholders trust models they can interrogate. |
+| **2.4 — True MILP optimization** | Reformulate sourcing as a constrained multi-objective MILP and plot a real cost-vs-risk **Pareto frontier**. | The three current "scenarios" resolve to the same plan — they are not yet a real trade-off curve. |
+| **2.6 — What-if simulation** | "Suspend supplier X" / "copper +Z%" / demand-surge scenarios with before/after deltas. | Cheap, demo-friendly, directly useful to buyers. |
+| **2.7 — Public read-only demo** | Deploy on Streamlit Community Cloud backed by the bundled SQLite fixture (no server). | A live link beats any metric. |
 
 <!-- ░░░░░░░░░░░░░░░░░░░░░░░░ AUTHOR ░░░░░░░░░░░░░░░░░░░░░░░░ -->
 ## 👤 Author

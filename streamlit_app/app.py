@@ -9,7 +9,6 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import streamlit as st
 import pandas as pd
-import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 import warnings
@@ -17,9 +16,8 @@ warnings.filterwarnings('ignore')
 
 from modules.module1_classifier import classify_bom
 from modules.module2_supplier   import build_supplier_metrics, cluster_suppliers, rank_suppliers_for_part
-from modules.module3_cost       import analyze_cost_for_part
-from modules.module4_risk       import build_supplier_features, train_svm_classifier, compute_risk_score
-from modules.module5_optimizer  import score_bom_lines, check_constraints, rebalance, generate_pareto_scenarios
+from modules.module4_risk       import build_supplier_features, train_svm_classifier
+from modules.module5_optimizer  import generate_pareto_scenarios
 
 # ─────────────────────────────────────────────
 # PAGE CONFIG
@@ -51,7 +49,7 @@ page = st.sidebar.radio(
 )
 
 st.sidebar.divider()
-st.sidebar.caption("Built with Random Forest · TOPSIS · ARIMA · SVM · Claude API")
+st.sidebar.caption("Built with Random Forest · TOPSIS · ARIMA · SVM")
 
 # ─────────────────────────────────────────────
 # SESSION STATE — persists data across pages
