@@ -270,6 +270,10 @@ def main():
     md = render_markdown(m)
     with open(METRICS_PATH, "w") as f:
         f.write(md)
+
+    # RL bandit learning curve (seeded, DB-free).
+    from modules.rl_weight_optimizer import plot_learning_curve
+    plot_learning_curve(os.path.join(RESULTS_DIR, "rl_learning_curve.png"))
     rf, svm = m["rf_eval"], m["svm_eval"]
     print("\n" + "=" * 60)
     print(f"Wrote {os.path.relpath(METRICS_PATH, _REPO_ROOT)}")

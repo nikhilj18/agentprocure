@@ -55,7 +55,7 @@ flowchart LR
     B --> C[🏆 Module 2<br/>Supplier Ranking<br/><i>K-Means + TOPSIS</i>]:::m2
     C --> D[💰 Module 3<br/>Cost + Forecast<br/><i>ARIMA + FRED</i>]:::m3
     D --> E[⚠️ Module 4<br/>Risk Scoring<br/><i>SVM</i>]:::m4
-    E --> F[✅ Module 5<br/>Sourcing Optimizer<br/><i>Pareto + RL weights</i>]:::m5
+    E --> F[✅ Module 5<br/>Sourcing Optimizer<br/><i>scenario swaps</i>]:::m5
     F --> G([🔌 ERP<br/>Purchase Requisition]):::output
 
     DB[(🗄️ PostgreSQL<br/>45 parts · 54 suppliers<br/>405 AVL · 2,100 POs)]:::db -.feeds.-> B & C & D & E & F
@@ -79,7 +79,8 @@ flowchart LR
 | 🏆 | **Supplier Ranking** | **K-Means** segments suppliers; **TOPSIS** ranks approved vendors per part using class-specific weights over OTIF, quality, lead time, and cost. |
 | 💰 | **Cost Analysis & Forecasting** | Computes landed cost per line, flags price anomalies, and fits **ARIMA** on **FRED** commodity series (copper, aluminum) to forecast future cost. |
 | ⚠️ | **Risk Assessment** | An **SVM** model scores supply risk (0–100) and renders a risk heatmap across the BOM. |
-| ✅ | **Sourcing Optimization** | Generates *Balanced / Lowest-Cost / Lowest-Risk* scenarios, performs constraint-aware supplier swaps, and compares trade-offs (with an RL weight optimizer). |
+| ✅ | **Sourcing Optimization** | Generates *Balanced / Lowest-Cost / Lowest-Risk* scenarios, performs constraint-aware supplier swaps, and compares trade-offs. |
+| 🎰 | **Adaptive TOPSIS weights** | A standalone **ε-greedy multi-armed bandit** (`rl_weight_optimizer.py`) learns which weight vector wins buyer acceptance per component class. Demonstrable via a seeded regret / cumulative-reward curve (`results/rl_learning_curve.png`); *not yet wired into the live path — see roadmap.* |
 | 📋 | **AVL Manager** | Live management of the Approved Vendor List — add / qualify / suspend suppliers. |
 | 🔌 | **ERP Integration** | Pushes generated purchase requisitions to a mock ERP service. |
 
@@ -190,7 +191,7 @@ agentprocure/
 │   ├── module3_cost.py          #   ARIMA + FRED cost analysis
 │   ├── module4_risk.py          #   SVM risk scoring
 │   ├── module5_optimizer.py     #   sourcing scenario optimizer
-│   └── rl_weight_optimizer.py   #   RL bandit weight optimizer
+│   └── rl_weight_optimizer.py   #   ε-greedy bandit for TOPSIS weights (standalone)
 ├── 🗄️ database/db_connect.py    # PostgreSQL connection helpers (DRY)
 ├── 🌐 data/
 │   ├── fetch_fred.py            # FRED commodity-price fetcher
