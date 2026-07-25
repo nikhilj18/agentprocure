@@ -13,16 +13,26 @@
 import sys, os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import pandas as pd
 import numpy as np
 from sklearn.svm import SVC
 from sklearn.preprocessing import StandardScaler
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import classification_report
+from sklearn.pipeline import make_pipeline
 import warnings
 warnings.filterwarnings('ignore')
 
 from database.db_connect import run_query
+from modules.evaluation import (
+    RANDOM_SEED, evaluate_classifier, evaluate_baselines, lift_over_majority,
+)
+
+np.random.seed(RANDOM_SEED)
+
+SVM_FEATURE_COLS = [
+    'otif_rate', 'quality_rate', 'avg_lead_time',
+    'lead_time_std', 'price_cv', 'avg_reject_rate',
+    'otif_trend', 'quality_trend', 'price_stab_score',
+]
+RELIABILITY_CLASS_NAMES = ['Unreliable', 'Reliable']  # label 0 / 1
 
 
 # ─────────────────────────────────────────────
@@ -155,25 +165,53 @@ def build_supplier_features():
 # ─────────────────────────────────────────────
 # STEP 2: TRAIN SVM
 # ─────────────────────────────────────────────
-def train_svm_classifier(features_df):
-    feature_cols = [
-        'otif_rate', 'quality_rate', 'avg_lead_time',
-        'lead_time_std', 'price_cv', 'avg_reject_rate',
-        'otif_trend', 'quality_trend', 'price_stab_score',
-    ]
-    X = features_df[feature_cols].values
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X)
+def _svm_estimator(seed=RANDOM_SEED):
+    """Single source of truth for the SVM hyper-parameters. Uses
+    class_weight='balanced' because the reliability labels are
+    imbalanced (Task 1.2)."""
+    return SVC(kernel='rbf', C=1.0, gamma='scale', probability=True,
+               class_weight='balanced', random_state=seed)
+
+
+def _svm_xy(features_df):
+    """Build (X, y) with the degenerate-label fallback (if the composite
+    threshold yields a single class, split at the median)."""
+    X = features_df[SVM_FEATURE_COLS].values
     y = features_df['label'].values
     if len(np.unique(y)) < 2:
         ranked = features_df['composite_score'].values.argsort()
         y = np.zeros(len(ranked), dtype=int)
-        y[ranked[len(ranked)//2:]] = 1
-    model = SVC(kernel='rbf', C=1.0, gamma='scale',
-                probability=True, random_state=42)
+        y[ranked[len(ranked) // 2:]] = 1
+    return X, y
+
+
+def train_svm_classifier(features_df, seed=RANDOM_SEED):
+    """Fit the FINAL (deployed) SVM on ALL data for live predictions.
+
+    Kept separate from evaluate_svm_cv() (out-of-sample). We do NOT
+    return in-sample accuracy here — the 3rd tuple slot is retained
+    for backward compatibility and is intentionally None.
+    """
+    X, y = _svm_xy(features_df)
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+    model = _svm_estimator(seed)
     model.fit(X_scaled, y)
-    accuracy = (model.predict(X_scaled) == y).mean()
-    return model, scaler, round(float(accuracy), 3), feature_cols
+    return model, scaler, None, SVM_FEATURE_COLS
+
+
+def evaluate_svm_cv(features_df, seed=RANDOM_SEED):
+    """Out-of-sample, cross-validated evaluation of the SVM risk model
+    (Tasks 1.1–1.3). Scaling is inside the CV pipeline to avoid leakage.
+    """
+    X, y = _svm_xy(features_df)
+    pipe = make_pipeline(StandardScaler(), _svm_estimator(seed))
+    metrics = evaluate_classifier(
+        pipe, X, y, class_names=RELIABILITY_CLASS_NAMES, seed=seed)
+    metrics['baselines'] = evaluate_baselines(X, y, seed=seed)
+    metrics['lift_over_majority'] = lift_over_majority(
+        metrics['accuracy_mean'], metrics['baselines'])
+    return metrics
 
 def predict_reliability(supplier_id, model, scaler, features_df, feature_cols):
     row = features_df[features_df['supplier_id'] == supplier_id]
@@ -335,10 +373,18 @@ if __name__ == "__main__":
     print("="*65)
 
     features_df = build_supplier_features()
-    model, scaler, accuracy, f_cols = train_svm_classifier(features_df)
-    print(f"\n🤖 SVM trained — accuracy: {accuracy:.1%}")
+    model, scaler, _, f_cols = train_svm_classifier(features_df)
+    ev = evaluate_svm_cv(features_df)
+    std_txt = f" ± {ev['accuracy_std']:.1%}" if ev['accuracy_std'] is not None else ""
+    print(f"\n🤖 SVM — deployed fit on all data; out-of-sample "
+          f"CV accuracy: {ev['accuracy_mean']:.1%}{std_txt} ({ev['cv']})")
+    print(f"   Balanced accuracy : {ev['balanced_accuracy']:.1%}")
+    print(f"   Macro-F1          : {ev['f1_macro']:.3f}")
+    print(f"   Majority baseline : {ev['baselines']['majority_class']['accuracy']:.1%}"
+          f"  →  lift +{ev['lift_over_majority']:.3f}")
     print(f"   Label method: composite weighted score (5 dimensions)")
     print(f"   Threshold: composite >= 0.65 = Reliable")
+    print(f"\n{ev['classification_report']}")
 
     # Show composite scores vs old binary rule
     print(f"\n📊 Composite Scoring vs Old Binary Rule:")

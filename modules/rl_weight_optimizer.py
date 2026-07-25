@@ -1,5 +1,27 @@
+# modules/rl_weight_optimizer.py
+# ─────────────────────────────────────────────────────────────
+# Adaptive TOPSIS-weight selector — an epsilon-greedy multi-armed
+# bandit (Task 1.5). This IS reinforcement learning in the bandit
+# (single-state) sense; it is not deep/temporal-difference RL.
+#
+#   Action space : 6 fixed candidate TOPSIS weight vectors (WEIGHT_ARMS),
+#                  each optionally reshaped by a component-class modifier.
+#   Reward       : 1.0 if the buyer accepts the resulting recommendation,
+#                  else 0.0 (binary acceptance feedback).
+#   Algorithm    : epsilon-greedy (EPSILON=0.10) with forced initial
+#                  exploration of every un-pulled arm, then exploit the
+#                  arm with the highest running average reward.
+#   State        : per-arm {pulls, rewards, avg_reward}, persisted to
+#                  data/rl_bandit_state.json across sessions.
+#
+# NOTE: this component is standalone (not yet wired into the live
+# recommendation path — see the README roadmap). run_bandit_simulation()
+# / plot_learning_curve() provide a seeded regret + cumulative-reward
+# curve (results/rl_learning_curve.png) so the "bandit" claim is
+# demonstrable, not just asserted.
+# ─────────────────────────────────────────────────────────────
+
 import sys, os, numpy as np, json
-from datetime import datetime
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 WEIGHT_ARMS = {
@@ -70,23 +92,93 @@ def setup_feedback_table():
             accepted BOOLEAN, reward FLOAT,
             recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
         conn.commit()
-    except Exception as e: conn.rollback()
+    except Exception: conn.rollback()
     finally: cur.close(); conn.close()
+
+# Synthetic "environment": true buyer-acceptance probability per
+# (component_class, arm). Used only to simulate feedback for the
+# demonstrable learning curve — the live system uses real acceptances.
+TRUE_RATES = {
+    'Commodity':{0:0.70,1:0.88,2:0.60,3:0.65,4:0.55,5:0.68},
+    'Critical': {0:0.72,1:0.55,2:0.70,3:0.85,4:0.60,5:0.80},
+    'Custom':   {0:0.68,1:0.52,2:0.85,3:0.60,4:0.75,5:0.65},
+}
+
 
 def simulate_training(n_rounds=50):
     np.random.seed(42)
-    true_rates = {
-        'Commodity':{0:0.70,1:0.88,2:0.60,3:0.65,4:0.55,5:0.68},
-        'Critical': {0:0.72,1:0.55,2:0.70,3:0.85,4:0.60,5:0.80},
-        'Custom':   {0:0.68,1:0.52,2:0.85,3:0.60,4:0.75,5:0.65},
-    }
     state = load_bandit_state()
     for _ in range(n_rounds):
         cls = np.random.choice(['Commodity','Critical','Custom'])
         arm_id, _ = select_arm(state, cls)
-        accepted = np.random.random() < true_rates[cls][arm_id]
+        accepted = np.random.random() < TRUE_RATES[cls][arm_id]
         state = record_feedback(arm_id, accepted, cls)
     return state
+
+
+def run_bandit_simulation(n_rounds=200, seed=42):
+    """Seeded, in-memory epsilon-greedy run (does NOT touch the persisted
+    state file). Returns per-round history for the learning curve:
+    reward earned, and the reward the optimal arm would have earned
+    (for regret). This makes the bandit behaviour reproducible."""
+    rng = np.random.RandomState(seed)
+    state = {str(i): {'pulls': 0, 'rewards': 0.0, 'avg_reward': 0.0}
+             for i in WEIGHT_ARMS}
+    history = []
+    for t in range(n_rounds):
+        cls = rng.choice(['Commodity', 'Critical', 'Custom'])
+        # epsilon-greedy arm choice (mirrors select_arm, seeded).
+        unpulled = [int(k) for k, v in state.items() if v['pulls'] == 0]
+        if unpulled:
+            arm = unpulled[0]
+        elif rng.random() < EPSILON:
+            arm = rng.randint(0, len(WEIGHT_ARMS))
+        else:
+            arm = max((int(k) for k in state),
+                      key=lambda k: state[str(k)]['avg_reward'])
+        reward = 1.0 if rng.random() < TRUE_RATES[cls][arm] else 0.0
+        best_rate = max(TRUE_RATES[cls].values())
+        s = state[str(arm)]
+        s['pulls'] += 1
+        s['rewards'] += reward
+        s['avg_reward'] = s['rewards'] / s['pulls']
+        history.append({'t': t + 1, 'arm': arm, 'reward': reward,
+                        'best_rate': best_rate,
+                        'chosen_rate': TRUE_RATES[cls][arm]})
+    return history
+
+
+def plot_learning_curve(path=None, n_rounds=200, seed=42):
+    """Save a regret + cumulative-average-reward curve to results/."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    if path is None:
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "results", "rl_learning_curve.png")
+    hist = run_bandit_simulation(n_rounds, seed)
+    t = np.array([h['t'] for h in hist])
+    rewards = np.array([h['reward'] for h in hist])
+    cum_avg = np.cumsum(rewards) / t
+    # Cumulative regret = sum(optimal expected - chosen expected).
+    step_regret = np.array([h['best_rate'] - h['chosen_rate'] for h in hist])
+    cum_regret = np.cumsum(step_regret)
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 3.6))
+    ax1.plot(t, cum_avg, color="#28a745")
+    ax1.set_title("Cumulative average reward")
+    ax1.set_xlabel("Iteration"); ax1.set_ylabel("Avg reward")
+    ax1.set_ylim(0, 1)
+    ax2.plot(t, cum_regret, color="#d62728")
+    ax2.set_title("Cumulative regret (vs optimal arm)")
+    ax2.set_xlabel("Iteration"); ax2.set_ylabel("Regret")
+    fig.suptitle(f"Epsilon-greedy bandit (ε={EPSILON}, {n_rounds} rounds)")
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)
+    return path, float(cum_avg[-1]), float(cum_regret[-1])
 
 if __name__ == '__main__':
     print('\n' + '='*55)
@@ -105,4 +197,8 @@ if __name__ == '__main__':
     for cls in ['Commodity','Critical','Custom']:
         w,aid,aname,conf = get_best_weights(cls)
         print(f"  {cls:<12} -> {aname} (conf: {conf:.0%})")
+    path, final_avg, final_regret = plot_learning_curve()
+    print(f"\n Learning curve saved: {path}")
+    print(f"   final cumulative avg reward: {final_avg:.3f} | "
+          f"cumulative regret: {final_regret:.1f}")
     print('\nRL optimiser complete!')

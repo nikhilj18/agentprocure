@@ -9,9 +9,16 @@
 .env *
 .env.*
 *.env
+# keep the template (no real values):
+!.env.example
 secrets.*
 *.key
 *.pem
+
+# --- Local SQLite fixture (regenerate: python synthetic_data/generate_data.py) ---
+data/*.db
+*.sqlite
+*.sqlite3
 
 # --- Python bytecode / caches ---
 __pycache__/

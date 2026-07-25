@@ -23,7 +23,6 @@ from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime, date
 import uvicorn
-import random
 
 app = FastAPI(
     title="AgentProcure Mock ERP API",

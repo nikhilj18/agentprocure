@@ -15,12 +15,15 @@ import pandas as pd
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.preprocessing import LabelEncoder
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import classification_report
 import warnings
 warnings.filterwarnings('ignore')
 
 from database.db_connect import run_query
+from modules.evaluation import (
+    RANDOM_SEED, evaluate_classifier, evaluate_baselines, lift_over_majority,
+)
+
+np.random.seed(RANDOM_SEED)
 
 
 # ─────────────────────────────────────────────
@@ -88,48 +91,55 @@ def engineer_features(df):
 # ─────────────────────────────────────────────
 # STEP 3: TRAIN THE RANDOM FOREST MODEL
 # ─────────────────────────────────────────────
-def train_classifier(df, feature_cols):
-    """
-    Trains a Random Forest classifier to predict component_class.
-
-    Random Forest works by building many decision trees on random
-    subsets of the data, then voting on the final prediction.
-    This makes it more accurate and robust than a single tree.
-
-    Returns:
-        model     - the trained classifier
-        label_enc - encoder for the target column (class labels)
-        accuracy  - how accurate the model is on test data
-    """
-    # Encode the target column (what we want to predict)
-    label_enc = LabelEncoder()
-    y = label_enc.fit_transform(df['component_class'])
-    # y is now: 0=Commodity, 1=Critical, 2=Custom (or similar)
-
-    X = df[feature_cols].values
-
-    # Split: 80% for training, 20% for testing
-    # random_state=42 means we always get the same split (reproducible)
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42, stratify=y
-    )
-
-    # Build the Random Forest
-    # n_estimators=100 means 100 trees
-    # max_depth=8 means each tree can be at most 8 levels deep
-    model = RandomForestClassifier(
+def _rf_estimator(seed=RANDOM_SEED):
+    """Single source of truth for the RF hyper-parameters, so the
+    deployed model and the cross-validated evaluation are identical."""
+    return RandomForestClassifier(
         n_estimators=100,
         max_depth=8,
-        random_state=42,
-        class_weight='balanced'  # handles unequal class sizes
+        random_state=seed,
+        class_weight='balanced'   # handles unequal class sizes
     )
-    model.fit(X_train, y_train)
 
-    # Evaluate on test set
-    y_pred = model.predict(X_test)
-    accuracy = (y_pred == y_test).mean()
 
-    return model, label_enc, accuracy, feature_cols
+def train_classifier(df, feature_cols, seed=RANDOM_SEED):
+    """Fit the FINAL (deployed) Random Forest on ALL data.
+
+    This model is used for live predictions in the app. It is a
+    deliberately separate responsibility from evaluate_classifier_cv(),
+    which measures generalization out-of-sample. We never report this
+    model's in-sample accuracy as a performance metric.
+
+    Returns:
+        model     - the deployed classifier (fit on all rows)
+        label_enc - encoder for the target column (class labels)
+        feature_cols
+    """
+    label_enc = LabelEncoder()
+    y = label_enc.fit_transform(df['component_class'])
+    X = df[feature_cols].values
+
+    model = _rf_estimator(seed)
+    model.fit(X, y)
+    return model, label_enc, feature_cols
+
+
+def evaluate_classifier_cv(df, feature_cols, seed=RANDOM_SEED):
+    """Out-of-sample, cross-validated evaluation of the RF classifier
+    (Tasks 1.1–1.3). Returns the metrics dict from evaluate_classifier
+    plus naive baselines and the lift over the majority-class baseline.
+    """
+    label_enc = LabelEncoder()
+    y = label_enc.fit_transform(df['component_class'])
+    X = df[feature_cols].values
+
+    metrics = evaluate_classifier(
+        _rf_estimator(seed), X, y,
+        class_names=list(label_enc.classes_), seed=seed)
+    metrics['baselines'] = evaluate_baselines(X, y, seed=seed)
+    metrics['lift_over_majority'] = lift_over_majority(
+        metrics['accuracy_mean'], metrics['baselines'])
+    return metrics
 
 
 # ─────────────────────────────────────────────
@@ -199,9 +209,17 @@ def classify_bom(bom_df):
     # Load and prepare training data
     comp_df = load_component_data()
     comp_df_feat, feature_cols, encoders = engineer_features(comp_df)
-    model, label_enc, accuracy, _ = train_classifier(comp_df_feat, feature_cols)
 
-    print(f"  Random Forest trained — accuracy: {accuracy:.1%}")
+    # Deployed model = fit on ALL data (used for the live predictions below).
+    model, label_enc, _ = train_classifier(comp_df_feat, feature_cols)
+
+    # Reported accuracy is the OUT-OF-SAMPLE cross-validated mean, never
+    # the in-sample fit (Tasks 1.1–1.2).
+    cv = evaluate_classifier_cv(comp_df_feat, feature_cols)
+    accuracy = cv['accuracy_mean']
+    std_txt = f" ± {cv['accuracy_std']:.1%}" if cv['accuracy_std'] is not None else ""
+    print(f"  Random Forest — deployed fit on all data; "
+          f"CV accuracy: {accuracy:.1%}{std_txt} ({cv['cv']})")
 
     results = []
 
@@ -281,7 +299,12 @@ if __name__ == "__main__":
         {'part_no': 'UNKNOWN-PART',  'quantity_required': 10},  # invalid
     ])
 
-    classified_df, importance_df, accuracy = classify_bom(sample_bom)
+    classified_df, importance_df, cv_accuracy = classify_bom(sample_bom)
+
+    # Full out-of-sample evaluation (CV + imbalance metrics + baselines)
+    comp_df = load_component_data()
+    comp_df_feat, feature_cols, _ = engineer_features(comp_df)
+    ev = evaluate_classifier_cv(comp_df_feat, feature_cols)
 
     print(f"\n📊 Classification Results:")
     print("-"*75)
@@ -298,5 +321,12 @@ if __name__ == "__main__":
         bar = "█" * int(row['importance'] * 40)
         print(f"  {row['feature']:25s} {bar} {row['importance']:.3f}")
 
-    print(f"\n✅ Model accuracy: {accuracy:.1%}")
+    print(f"\n📈 Out-of-sample evaluation ({ev['cv']}, n={ev['n_samples']}):")
+    std_txt = f" ± {ev['accuracy_std']:.1%}" if ev['accuracy_std'] is not None else ""
+    print(f"  CV accuracy         : {ev['accuracy_mean']:.1%}{std_txt}")
+    print(f"  Balanced accuracy   : {ev['balanced_accuracy']:.1%}")
+    print(f"  Macro-F1 / Weighted : {ev['f1_macro']:.3f} / {ev['f1_weighted']:.3f}")
+    print(f"  Majority baseline   : {ev['baselines']['majority_class']['accuracy']:.1%}"
+          f"  →  lift +{ev['lift_over_majority']:.3f}")
+    print(f"\n{ev['classification_report']}")
     print("\n🎉 Module 1 complete! Ready for Module 2.\n")

@@ -1,6 +1,11 @@
+# ⚠️ DEMO ONLY — do not use these credentials in production.
+# Passwords are bcrypt hashes of throwaway demo values; the cookie `key`
+# below is a placeholder. In any real deployment, override the cookie key
+# via the AUTH_COOKIE_KEY env var (see .env.example) and replace these
+# hashes with your own.
 cookie:
   expiry_days: 1
-  key: agentprocure_secret_2026
+  key: agentprocure_secret_2026   # placeholder — override with AUTH_COOKIE_KEY
   name: agentprocure_auth
 credentials:
   usernames:

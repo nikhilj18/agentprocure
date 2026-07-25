@@ -1,0 +1,15 @@
+# Ruff configuration — pinned so CI lint is deterministic across ruff
+# releases. We lint for correctness (pyflakes + syntax), not opinionated
+# style, which suits a research/portfolio codebase.
+
+line-length = 100
+target-version = "py313"
+
+# venv and generated dirs are not linted.
+extend-exclude = ["venv", ".venv", "figures", "results"]
+
+[lint]
+# E9  = syntax errors, F = pyflakes (undefined names, unused imports/vars).
+select = ["E9", "F"]
+# F541: f-string without placeholders — pervasive & harmless in print()s.
+ignore = ["F541"]

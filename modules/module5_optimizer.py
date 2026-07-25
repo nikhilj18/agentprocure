@@ -17,7 +17,6 @@ import numpy as np
 import warnings
 warnings.filterwarnings('ignore')
 
-from database.db_connect import run_query
 from modules.module1_classifier import classify_bom
 from modules.module2_supplier   import build_supplier_metrics, cluster_suppliers, rank_suppliers_for_part
 from modules.module3_cost       import analyze_cost_for_part
