@@ -28,7 +28,7 @@ from modules.module5_optimizer  import generate_pareto_scenarios, pareto_frontie
 
 _NAV = ["📤 Upload BOM", "🏷️ Classification", "🏆 Suppliers",
         "💰 Cost Analysis", "⚠️ Risk Assessment", "✅ Recommendations",
-        "📋 AVL Manager"]
+        "🔮 What-If", "📋 AVL Manager"]
 
 
 def render(role="admin", configure=True, auth_user=None):
@@ -63,7 +63,8 @@ def render(role="admin", configure=True, auth_user=None):
 
     # ── Session state (persists across pages) ─────────────────
     for _k in ['bom_df', 'classified', 'importance', 'scenarios', 'metrics_df',
-               'features_df', 'svm_model', 'svm_scaler', 'svm_fcols', 'frontier']:
+               'features_df', 'svm_model', 'svm_scaler', 'svm_fcols', 'frontier',
+               'whatif_cands']:
         if _k not in st.session_state:
             st.session_state[_k] = None
 
@@ -544,6 +545,70 @@ def render(role="admin", configure=True, auth_user=None):
             mime='text/csv',
             use_container_width=True
         )
+
+    # ══════════════════════════════════════════════
+    # PAGE 7 — WHAT-IF SIMULATION (Stage 2.6)
+    # ══════════════════════════════════════════════
+    elif page == "🔮 What-If":
+        st.title("🔮 What-If Simulation")
+        if st.session_state.classified is None:
+            st.warning("Please run analysis first.")
+            st.stop()
+        classified = st.session_state.classified
+
+        from modules.module5_optimizer import build_cost_risk_candidates
+        from modules.whatif import run_scenario
+        if st.session_state.get('whatif_cands') is None:
+            with st.spinner("Building cost/risk candidate matrix..."):
+                st.session_state.whatif_cands = build_cost_risk_candidates(classified)
+        cands = st.session_state.whatif_cands
+
+        metrics = st.session_state.metrics_df
+        st.markdown("Perturb the sourcing problem and re-optimize (MILP). "
+                    "Deltas are vs the balanced baseline plan.")
+        kind = st.radio("Scenario", ["Suspend a supplier",
+                                     "Commodity price shock",
+                                     "Demand surge on a part"], horizontal=True)
+
+        params, run_kind = {}, None
+        if kind == "Suspend a supplier":
+            run_kind = "suspend_supplier"
+            names = metrics[['supplier_id', 'supplier_name']].drop_duplicates()
+            opts = {f"{r['supplier_name']} (#{int(r['supplier_id'])})": int(r['supplier_id'])
+                    for _, r in names.iterrows()}
+            sel = st.selectbox("Supplier to suspend", list(opts))
+            params = {"supplier_id": opts[sel]}
+        elif kind == "Commodity price shock":
+            run_kind = "commodity_shock"
+            from modules.module3_cost import COMMODITY_SERIES
+            c = st.selectbox("Commodity", list(COMMODITY_SERIES))
+            pct = st.slider("Price change", -0.5, 1.0, 0.25, 0.05)
+            params = {"commodity": c, "pct": pct}
+        else:
+            run_kind = "demand_surge"
+            vp = classified[classified['validation_status'] == 'Valid']['part_no'].tolist()
+            p = st.selectbox("Part", vp)
+            factor = st.slider("Demand multiplier", 0.5, 5.0, 2.0, 0.5)
+            params = {"part_no": p, "factor": factor}
+
+        if st.button("▶️ Run scenario", type="primary"):
+            with st.spinner("Re-optimizing..."):
+                res = run_scenario(classified, run_kind, cands=cands, **params)
+            d = res['delta']
+            st.subheader(f"Result — {res['scenario']}")
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Total cost", f"${d['cost_after']:,.0f}",
+                      delta=f"{d['cost_delta']:+,.0f}", delta_color="inverse")
+            c2.metric("Avg risk", f"{d['risk_after']:.1f}",
+                      delta=f"{d['risk_delta']:+.1f}", delta_color="inverse")
+            c3.metric("Suppliers changed", len(d['changed_suppliers']))
+            if d['changed_suppliers']:
+                st.markdown("**Re-sourced lines:**")
+                st.dataframe(pd.DataFrame(d['changed_suppliers']),
+                             use_container_width=True, hide_index=True)
+            else:
+                st.info("No supplier changes — the plan absorbed the shock via cost only.")
+
     elif page == "📋 AVL Manager":
         from database.db_connect import run_query, run_insert
         from datetime import date
