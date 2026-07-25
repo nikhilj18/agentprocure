@@ -38,8 +38,8 @@ Average ARIMA MAPE: **10.37%**. Note the MASE values > 1: over a 3-month horizon
 
 | Metric | Value |
 |---|---|
-| Total BOM value (balanced) | $16,180.78 |
-| Average landed cost / part | $18.8795 |
+| Total BOM value (balanced) | $16,264.53 |
+| Average landed cost / part | $18.9526 |
 | Price anomalies flagged | 0 |
 
 ## Module 4 — Risk Assessment (SVM)
@@ -55,17 +55,29 @@ Out-of-sample, cross-validated. Confusion matrix: `results/svm_confusion_matrix.
 | Stratified baseline | 52.9% |
 | **Lift over majority baseline** | **+0.205** |
 | Reliability label balance (Unreliable / Reliable) | 8 / 9 |
-| Average risk score (balanced) | 44.4 / 100 |
+| Average risk score (balanced) | 48.2 / 100 |
 | High / Medium / Low risk parts | 3 / 22 / 0 |
 
-> With only ~17 suppliers and near-separable rule-based labels, even cross-validated accuracy is optimistic — hence the balanced-accuracy, macro-F1, and baseline-lift columns. Switching risk to real PO-history-derived signals is the planned Stage 2.2 upgrade.
+> With only ~17 suppliers and near-separable rule-based labels, even cross-validated accuracy is optimistic — hence the balanced-accuracy, macro-F1, and baseline-lift columns. **As of Stage 2.2 the 0–100 risk score is no longer SVM-driven**: it is a transparent weighted composite of real PO-history signals (single-source HHI, OTIF, lead-time variance, price volatility, country risk, quality). The SVM is retained only as an optional reliability comparison, evaluated here.
 
 ## Module 5 — Sourcing Optimizer
+
+Legacy greedy scenarios (kept for the dashboard):
 | Scenario | Total value | Avg risk | Swaps |
 |---|---|---|---|
-| balanced | $16,180.78 | 44.4 | 1 |
-| lowest_cost | $16,180.78 | 44.4 | 1 |
-| lowest_risk | $16,180.78 | 44.4 | 1 |
+| balanced | $16,264.53 | 48.2 | 1 |
+| lowest_cost | $16,264.53 | 48.2 | 1 |
+| lowest_risk | $16,264.53 | 48.2 | 1 |
+
+**MILP cost-vs-risk Pareto frontier (Stage 2.4)** — `PuLP`, one-supplier-per-part + a 50% concentration cap, weight swept 0→1. Plot: `results/pareto_frontier.png`.
+
+| weight (cost) | total cost | avg risk |
+|---|---|---|
+| 1.0 | $15,782.64 | 47.6 |
+| 0.9 | $15,826.67 | 47.1 |
+| 0.8 | $15,845.73 | 47.0 |
+| 0.1 | $15,911.76 | 47.0 |
+| 0.0 | $15,912.54 | 47.0 |
 
 | Metric | Value |
 |---|---|

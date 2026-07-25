@@ -16,14 +16,15 @@ scikit-learn==1.8.0        # Random Forest classifier, K-Means, SVM
 statsmodels==0.14.6        # time-series support (ADF test)
 pmdarima==2.1.1            # ARIMA price forecasting (auto_arima)
 matplotlib==3.10.8         # confusion matrices, RL learning curve
+PuLP==3.3.2                # MILP sourcing optimizer + Pareto frontier (Stage 2.4)
+shap==0.52.0               # SHAP explanations for the RF classifier (Stage 2.3)
 
 # --- Database ---
 psycopg2-binary==2.9.11    # PostgreSQL driver
 
 # --- External APIs ---
 requests==2.33.1           # FRED API (commodity prices)
-anthropic==0.87.0          # RESERVED — not yet used; for the planned agent
-                           # orchestrator (Stage 2.5, see README Roadmap)
+anthropic==0.87.0          # Claude agent orchestrator (Stage 2.5)
 
 # --- Mock ERP service ---
 fastapi==0.135.3

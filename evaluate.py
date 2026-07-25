@@ -48,6 +48,7 @@ from modules.module4_risk import build_supplier_features, evaluate_svm_cv
 from modules.module5_optimizer import (
     generate_pareto_scenarios,
     compute_cost_savings_vs_baseline,
+    plot_pareto_frontier,
 )
 
 RESULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
@@ -118,9 +119,12 @@ def evaluate():
         os.path.join(RESULTS_DIR, "svm_confusion_matrix.png"),
         "SVM risk model — cross-validated confusion matrix")
 
-    # ── Module 5: scenarios + cost savings ────────────────────
+    # ── Module 5: scenarios + cost savings + MILP Pareto frontier ─
     scenarios = generate_pareto_scenarios(classified)
     savings = compute_cost_savings_vs_baseline(classified)
+    _, frontier = plot_pareto_frontier(
+        classified, os.path.join(RESULTS_DIR, "pareto_frontier.png"),
+        concentration_cap=0.5)
     balanced = scenarios["balanced"]
     bal_df = pd.DataFrame(balanced["recommendations"])
     avg_risk = float(bal_df["risk_score"].mean())
@@ -147,7 +151,7 @@ def evaluate():
                    for k, v in scenarios.items()},
         avg_risk=avg_risk, high=high, med=med, low=low,
         total_value=total_value, avg_landed=avg_landed, anomalies=anomalies,
-        savings=savings,
+        savings=savings, frontier=frontier,
     )
     return metrics
 
@@ -246,13 +250,27 @@ def render_markdown(m):
         "",
         "> With only ~17 suppliers and near-separable rule-based labels, even "
         "cross-validated accuracy is optimistic — hence the balanced-accuracy, "
-        "macro-F1, and baseline-lift columns. Switching risk to real "
-        "PO-history-derived signals is the planned Stage 2.2 upgrade.",
+        "macro-F1, and baseline-lift columns. **As of Stage 2.2 the 0–100 risk "
+        "score is no longer SVM-driven**: it is a transparent weighted composite "
+        "of real PO-history signals (single-source HHI, OTIF, lead-time variance, "
+        "price volatility, country risk, quality). The SVM is retained only as an "
+        "optional reliability comparison, evaluated here.",
         "",
         "## Module 5 — Sourcing Optimizer",
+        "",
+        "Legacy greedy scenarios (kept for the dashboard):",
         "| Scenario | Total value | Avg risk | Swaps |",
         "|---|---|---|---|",
         scen_rows,
+        "",
+        "**MILP cost-vs-risk Pareto frontier (Stage 2.4)** — `PuLP`, "
+        "one-supplier-per-part + a 50% concentration cap, weight swept 0→1. "
+        "Plot: `results/pareto_frontier.png`.",
+        "",
+        "| weight (cost) | total cost | avg risk |",
+        "|---|---|---|",
+        "\n".join(f"| {p['weight']} | ${p['total_cost']:,.2f} | {p['avg_risk']} |"
+                  for p in m["frontier"]) or "| — | — | — |",
         "",
         "| Metric | Value |",
         "|---|---|",

@@ -17,6 +17,7 @@ import numpy as np
 import warnings
 warnings.filterwarnings('ignore')
 
+from database.db_connect import run_query
 from modules.module1_classifier import classify_bom
 from modules.module2_supplier   import build_supplier_metrics, cluster_suppliers, rank_suppliers_for_part
 from modules.module3_cost       import analyze_cost_for_part
@@ -282,6 +283,188 @@ def rebalance(recommendations, violations):
 # ─────────────────────────────────────────────
 # STEP 4: RUN ALL 3 PARETO SCENARIOS
 # ─────────────────────────────────────────────
+def build_cost_risk_candidates(classified_bom):
+    """Build the per-part candidate matrix for the MILP (Stage 2.4).
+
+    For every valid BOM line, enumerate its AVL-qualified suppliers and
+    attach the real landed cost (Module 3) and the signal-driven risk
+    score (Module 4) for that (part, supplier) pair.
+    Returns {part_no: {'qty','class','options':[{supplier_id,supplier_name,
+    country,cost,risk}]}}.
+    """
+    from modules.module4_risk import compute_risk_signals
+    metrics_df, _, _ = cluster_suppliers(build_supplier_metrics())
+    features = build_supplier_features()
+
+    cands = {}
+    for _, row in classified_bom.iterrows():
+        if row.get('validation_status') != 'Valid':
+            continue
+        pno = row['part_no']
+        qty = int(row.get('quantity_required', 1))
+        cls = row['component_class']
+        avl = run_query(
+            "SELECT supplier_id FROM approved_vendor_list "
+            "WHERE part_no=%s AND qualification_status='Qualified'",
+            params=(pno,))
+        options = []
+        for sid in avl['supplier_id'].tolist():
+            srow = metrics_df[metrics_df['supplier_id'] == sid]
+            if srow.empty:
+                continue
+            country = srow['country'].iloc[0]
+            cost = analyze_cost_for_part(
+                pno, int(sid), country, qty, cls)['landed_cost'] * qty
+            risk, _, _ = compute_risk_signals(pno, int(sid), cls, features)
+            options.append({'supplier_id': int(sid),
+                            'supplier_name': srow['supplier_name'].iloc[0],
+                            'country': country,
+                            'cost': round(float(cost), 2),
+                            'risk': int(risk)})
+        if options:
+            cands[pno] = {'qty': qty, 'class': cls, 'options': options}
+    return cands
+
+
+def optimize_milp(cands, cost_weight=0.5, concentration_cap=None):
+    """Solve a constrained MILP for one point on the cost/risk trade-off.
+
+    Decision vars: binary assign[part, supplier] over AVL-qualified suppliers.
+    Constraints: exactly one supplier per part; (optional) no supplier may
+    hold more than `concentration_cap` of total assigned value.
+    Objective: minimize  w * normalized_cost + (1-w) * normalized_risk.
+
+    Returns {assignment, total_cost, avg_risk, status}.
+    """
+    import pulp
+
+    # Min-max normalizers across the whole candidate set.
+    costs = [o['cost'] for c in cands.values() for o in c['options']]
+    risks = [o['risk'] for c in cands.values() for o in c['options']]
+    if not costs:
+        return {'assignment': {}, 'total_cost': 0.0, 'avg_risk': 0.0,
+                'status': 'empty'}
+    cmin, cmax = min(costs), max(costs)
+    crange = (cmax - cmin) or 1.0
+    rmin, rmax = min(risks), max(risks)
+    rrange = (rmax - rmin) or 1.0
+
+    prob = pulp.LpProblem("sourcing", pulp.LpMinimize)
+    x = {}
+    for p, c in cands.items():
+        for o in c['options']:
+            x[(p, o['supplier_id'])] = pulp.LpVariable(
+                f"x_{p}_{o['supplier_id']}", cat="Binary")
+
+    # Objective.
+    obj = []
+    for p, c in cands.items():
+        for o in c['options']:
+            cn = (o['cost'] - cmin) / crange
+            rn = (o['risk'] - rmin) / rrange
+            obj.append((cost_weight * cn + (1 - cost_weight) * rn)
+                       * x[(p, o['supplier_id'])])
+    prob += pulp.lpSum(obj)
+
+    # Exactly one supplier per part.
+    for p, c in cands.items():
+        prob += pulp.lpSum(x[(p, o['supplier_id'])]
+                           for o in c['options']) == 1
+
+    # Concentration cap couples parts (a genuine MILP constraint).
+    if concentration_cap is not None:
+        total_value = pulp.lpSum(
+            o['cost'] * x[(p, o['supplier_id'])]
+            for p, c in cands.items() for o in c['options'])
+        suppliers = {o['supplier_id'] for c in cands.values()
+                     for o in c['options']}
+        for s in suppliers:
+            sup_value = pulp.lpSum(
+                o['cost'] * x[(p, o['supplier_id'])]
+                for p, c in cands.items() for o in c['options']
+                if o['supplier_id'] == s)
+            prob += sup_value <= concentration_cap * total_value
+
+    prob.solve(pulp.PULP_CBC_CMD(msg=0))
+    status = pulp.LpStatus[prob.status]
+    if status != "Optimal":
+        # Relax the coupling constraint if it made the problem infeasible.
+        if concentration_cap is not None:
+            return optimize_milp(cands, cost_weight, concentration_cap=None)
+        return {'assignment': {}, 'total_cost': 0.0, 'avg_risk': 0.0,
+                'status': status}
+
+    assignment, total_cost, risk_sum = {}, 0.0, 0
+    for p, c in cands.items():
+        for o in c['options']:
+            if pulp.value(x[(p, o['supplier_id'])]) > 0.5:
+                assignment[p] = o
+                total_cost += o['cost']
+                risk_sum += o['risk']
+    avg_risk = round(risk_sum / len(assignment), 1) if assignment else 0.0
+    return {'assignment': assignment, 'total_cost': round(total_cost, 2),
+            'avg_risk': avg_risk, 'status': status}
+
+
+def pareto_frontier(classified_bom, n_points=11, concentration_cap=None):
+    """Sweep the cost/risk weight to trace the cost-vs-risk Pareto frontier
+    via the MILP. Returns a list of feasible, non-dominated points
+    {weight, total_cost, avg_risk, assignment}."""
+    cands = build_cost_risk_candidates(classified_bom)
+    raw = []
+    for i in range(n_points):
+        w = i / (n_points - 1) if n_points > 1 else 0.5
+        sol = optimize_milp(cands, cost_weight=w,
+                            concentration_cap=concentration_cap)
+        if sol['status'] == 'Optimal':
+            raw.append({'weight': round(w, 2),
+                        'total_cost': sol['total_cost'],
+                        'avg_risk': sol['avg_risk'],
+                        'assignment': sol['assignment']})
+    # Keep only non-dominated, distinct points (lower cost AND lower risk
+    # is better; drop exact (cost, risk) duplicates from different weights).
+    frontier, seen = [], set()
+    for pt in sorted(raw, key=lambda d: (d['total_cost'], d['avg_risk'])):
+        key = (pt['total_cost'], pt['avg_risk'])
+        if key in seen:
+            continue
+        if any(o['total_cost'] <= pt['total_cost']
+               and o['avg_risk'] < pt['avg_risk'] for o in frontier):
+            continue
+        seen.add(key)
+        frontier.append(pt)
+    return frontier
+
+
+def plot_pareto_frontier(classified_bom, path=None, concentration_cap=None):
+    """Save a cost-vs-risk Pareto curve (Stage 2.4) to results/."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    if path is None:
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "results", "pareto_frontier.png")
+    front = pareto_frontier(classified_bom, concentration_cap=concentration_cap)
+    if not front:
+        return None, front
+    xs = [p['total_cost'] for p in front]
+    ys = [p['avg_risk'] for p in front]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fig, ax = plt.subplots(figsize=(6, 4))
+    ax.plot(xs, ys, "-o", color="#007bff")
+    for p in front:
+        ax.annotate(f"w={p['weight']}", (p['total_cost'], p['avg_risk']),
+                    fontsize=7, textcoords="offset points", xytext=(4, 4))
+    ax.set_xlabel("Total landed cost ($)")
+    ax.set_ylabel("Average risk (0-100)")
+    ax.set_title("Sourcing cost vs risk — MILP Pareto frontier")
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)
+    return path, front
+
+
 def generate_pareto_scenarios(classified_bom):
     """
     Runs the full pipeline for all 3 scenarios and returns

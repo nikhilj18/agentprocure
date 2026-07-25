@@ -24,11 +24,34 @@ warnings.filterwarnings('ignore')
 from modules.module1_classifier import classify_bom
 from modules.module2_supplier   import build_supplier_metrics, cluster_suppliers, rank_suppliers_for_part
 from modules.module4_risk       import build_supplier_features, train_svm_classifier
-from modules.module5_optimizer  import generate_pareto_scenarios
+from modules.module5_optimizer  import generate_pareto_scenarios, pareto_frontier
 
 _NAV = ["📤 Upload BOM", "🏷️ Classification", "🏆 Suppliers",
         "💰 Cost Analysis", "⚠️ Risk Assessment", "✅ Recommendations",
-        "📋 AVL Manager"]
+        "🤖 Ask AgentProcure", "🔮 What-If", "📋 AVL Manager"]
+
+
+_DEMO = os.getenv("DEMO_MODE", "").strip().lower() in ("1", "true", "yes")
+
+
+@st.cache_resource
+def _ensure_demo_data():
+    """On a fresh (server-less) deploy the SQLite fixture is empty — seed it
+    once, seeded so it's deterministic. Cached so it runs a single time."""
+    from database.db_connect import get_backend, run_query
+    if get_backend() != "sqlite":
+        return False
+    try:
+        n = int(run_query("SELECT COUNT(*) AS n FROM component_master")["n"].iloc[0])
+    except Exception:
+        n = 0
+    if n == 0:
+        from synthetic_data import generate_data as gd
+        parts = gd.generate_components()
+        sup = gd.generate_suppliers()
+        gd.generate_avl(parts, sup)
+        gd.generate_po_history(parts, sup)
+    return True
 
 
 def render(role="admin", configure=True, auth_user=None):
@@ -37,14 +60,20 @@ def render(role="admin", configure=True, auth_user=None):
     itself before the login screen); `auth_user` adds a signed-in sidebar."""
     _can_run = role in (None, "admin", "buyer")
     _can_edit = role in (None, "admin", "buyer")
+    if _DEMO:
+        _can_edit = False          # read-only public demo: no AVL writes
 
     if configure:
         st.set_page_config(page_title="AgentProcure", page_icon="🔧",
                            layout="wide", initial_sidebar_state="expanded")
 
+    _ensure_demo_data()            # self-seed the fixture on a fresh deploy
+
     # ── Sidebar ───────────────────────────────────────────────
     st.sidebar.title("🔧 AgentProcure")
     st.sidebar.caption("Procurement Decision Intelligence")
+    if _DEMO:
+        st.sidebar.info("🌐 Public read-only demo — AVL editing disabled.")
     if auth_user:
         badge = {'admin': '🔴 Admin', 'buyer': '🟡 Buyer',
                  'viewer': '🟢 Viewer'}.get(role, '⚪')
@@ -63,7 +92,8 @@ def render(role="admin", configure=True, auth_user=None):
 
     # ── Session state (persists across pages) ─────────────────
     for _k in ['bom_df', 'classified', 'importance', 'scenarios', 'metrics_df',
-               'features_df', 'svm_model', 'svm_scaler', 'svm_fcols']:
+               'features_df', 'svm_model', 'svm_scaler', 'svm_fcols', 'frontier',
+               'whatif_cands']:
         if _k not in st.session_state:
             st.session_state[_k] = None
 
@@ -144,6 +174,10 @@ def render(role="admin", configure=True, auth_user=None):
                         scenarios = generate_pareto_scenarios(classified)
                         st.session_state.scenarios = scenarios
 
+                        # MILP cost-vs-risk Pareto frontier (Stage 2.4).
+                        st.session_state.frontier = pareto_frontier(
+                            classified, concentration_cap=0.5)
+
                         st.success("✅ Analysis complete! Navigate to the pages on the left.")
                     except Exception as e:
                         st.error(f"Analysis error: {e}")
@@ -214,6 +248,22 @@ def render(role="admin", configure=True, auth_user=None):
         fig2.update_layout(height=300, margin=dict(t=20,b=20),
                            yaxis={'categoryorder':'total ascending'})
         st.plotly_chart(fig2, use_container_width=True)
+
+        # ── SHAP per-part explanation (Stage 2.3) ──
+        st.divider()
+        st.subheader("🔎 Why was this part classified this way? (SHAP)")
+        valid_parts = valid['part_no'].tolist()
+        pick = st.selectbox("Part", valid_parts, key='shap_part')
+        if pick:
+            from modules.explain import explain_classification
+            reasons = explain_classification(pick, k=3)
+            pcls = df[df['part_no'] == pick]['component_class'].iloc[0]
+            st.caption(f"Predicted class: **{pcls}** — top drivers:")
+            for r in reasons:
+                arrow = "⬆️" if r['direction'] == 'increases' else "⬇️"
+                st.markdown(
+                    f"- {arrow} **{r['feature']}** "
+                    f"(SHAP {r['shap_value']:+.3f})")
 
     # ══════════════════════════════════════════════
     # PAGE 3 — SUPPLIERS
@@ -400,6 +450,10 @@ def render(role="admin", configure=True, auth_user=None):
 
         # Risk flags detail
         st.subheader("Risk Flags Detail")
+        st.caption("The 0–100 score is a transparent weighted composite of real "
+                   "PO-history signals (single-source HHI, OTIF, lead-time "
+                   "variance, price volatility, country risk, quality); the "
+                   "flags below are its top contributors.")
         for _, row in df.sort_values('risk_score', ascending=False).iterrows():
             icon = risk_colour(row['risk_score'])
             with st.expander(f"{icon} {row['part_no']} — Score: {row['risk_score']}/100 "
@@ -453,6 +507,24 @@ def render(role="admin", configure=True, auth_user=None):
         ])
         st.dataframe(comp_df, use_container_width=True, hide_index=True)
 
+        # MILP cost-vs-risk Pareto frontier (Stage 2.4).
+        frontier = st.session_state.get('frontier')
+        if frontier:
+            st.subheader("📈 Cost vs Risk — MILP Pareto Frontier")
+            fdf = pd.DataFrame(frontier)
+            fig_p = px.line(
+                fdf.sort_values('total_cost'), x='total_cost', y='avg_risk',
+                markers=True, hover_data=['weight'],
+                labels={'total_cost': 'Total landed cost ($)',
+                        'avg_risk': 'Average risk (0-100)'},
+                title="Each point is a provably-feasible MILP solution "
+                      "(one supplier/part, ≤50% concentration cap)")
+            fig_p.update_traces(line_color='#007bff')
+            fig_p.update_layout(height=360, margin=dict(t=40, b=20))
+            st.plotly_chart(fig_p, use_container_width=True)
+            st.caption("The three named scenarios above are points on this "
+                       "trade-off curve — swept by the cost/risk weight.")
+
         st.divider()
 
         # Main recommendation table
@@ -502,6 +574,115 @@ def render(role="admin", configure=True, auth_user=None):
             mime='text/csv',
             use_container_width=True
         )
+
+    # ══════════════════════════════════════════════
+    # PAGE 7 — ASK AGENTPROCURE (Stage 2.5 orchestrator)
+    # ══════════════════════════════════════════════
+    elif page == "🤖 Ask AgentProcure":
+        st.title("🤖 Ask AgentProcure")
+        st.caption("A Claude-driven agent that calls the five analytics modules "
+                   "as tools and returns a recommendation citing the exact numbers.")
+        if st.session_state.bom_df is None:
+            st.warning("Please load a BOM first (Upload BOM page).")
+            st.stop()
+
+        bom = st.session_state.bom_df[['part_no', 'quantity_required']]\
+            .to_dict('records')
+        goal = st.text_area(
+            "Your goal (natural language)",
+            placeholder="e.g. Source this at lowest risk, or: what happens if our "
+                        "copper supplier is suspended?",
+            height=80)
+
+        if not os.getenv("ANTHROPIC_API_KEY"):
+            st.info("🔑 Set `ANTHROPIC_API_KEY` (see `.env.example`) to run the "
+                    "agent live. The tool layer and grounded loop are implemented "
+                    "and unit-tested; only the Claude call needs a key.")
+
+        if st.button("Ask", type="primary", disabled=not os.getenv("ANTHROPIC_API_KEY")):
+            from agent.orchestrator import ask_agentprocure
+            with st.spinner("Agent is planning and calling tools..."):
+                try:
+                    res = ask_agentprocure(goal, bom)
+                except Exception as e:
+                    st.error(f"Agent error: {e}")
+                    st.stop()
+            st.markdown(res["answer"] or "_(no answer)_")
+            if res["ungrounded_figures"]:
+                st.warning("⚠️ Figures not traced to a tool result: "
+                           + ", ".join(res["ungrounded_figures"]))
+            else:
+                st.success("✅ Every quantitative claim traces to a tool result.")
+            st.caption(f"{len(res['tool_calls'])} tool call(s) · {res['turns']} turn(s) "
+                       f"· model {res['model']}")
+            with st.expander("🔧 Tool calls"):
+                for c in res["tool_calls"]:
+                    st.markdown(f"**{c['name']}** ← `{c['args']}`")
+                    st.json(c["result"])
+
+    # ══════════════════════════════════════════════
+    # PAGE 8 — WHAT-IF SIMULATION (Stage 2.6)
+    # ══════════════════════════════════════════════
+    elif page == "🔮 What-If":
+        st.title("🔮 What-If Simulation")
+        if st.session_state.classified is None:
+            st.warning("Please run analysis first.")
+            st.stop()
+        classified = st.session_state.classified
+
+        from modules.module5_optimizer import build_cost_risk_candidates
+        from modules.whatif import run_scenario
+        if st.session_state.get('whatif_cands') is None:
+            with st.spinner("Building cost/risk candidate matrix..."):
+                st.session_state.whatif_cands = build_cost_risk_candidates(classified)
+        cands = st.session_state.whatif_cands
+
+        metrics = st.session_state.metrics_df
+        st.markdown("Perturb the sourcing problem and re-optimize (MILP). "
+                    "Deltas are vs the balanced baseline plan.")
+        kind = st.radio("Scenario", ["Suspend a supplier",
+                                     "Commodity price shock",
+                                     "Demand surge on a part"], horizontal=True)
+
+        params, run_kind = {}, None
+        if kind == "Suspend a supplier":
+            run_kind = "suspend_supplier"
+            names = metrics[['supplier_id', 'supplier_name']].drop_duplicates()
+            opts = {f"{r['supplier_name']} (#{int(r['supplier_id'])})": int(r['supplier_id'])
+                    for _, r in names.iterrows()}
+            sel = st.selectbox("Supplier to suspend", list(opts))
+            params = {"supplier_id": opts[sel]}
+        elif kind == "Commodity price shock":
+            run_kind = "commodity_shock"
+            from modules.module3_cost import COMMODITY_SERIES
+            c = st.selectbox("Commodity", list(COMMODITY_SERIES))
+            pct = st.slider("Price change", -0.5, 1.0, 0.25, 0.05)
+            params = {"commodity": c, "pct": pct}
+        else:
+            run_kind = "demand_surge"
+            vp = classified[classified['validation_status'] == 'Valid']['part_no'].tolist()
+            p = st.selectbox("Part", vp)
+            factor = st.slider("Demand multiplier", 0.5, 5.0, 2.0, 0.5)
+            params = {"part_no": p, "factor": factor}
+
+        if st.button("▶️ Run scenario", type="primary"):
+            with st.spinner("Re-optimizing..."):
+                res = run_scenario(classified, run_kind, cands=cands, **params)
+            d = res['delta']
+            st.subheader(f"Result — {res['scenario']}")
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Total cost", f"${d['cost_after']:,.0f}",
+                      delta=f"{d['cost_delta']:+,.0f}", delta_color="inverse")
+            c2.metric("Avg risk", f"{d['risk_after']:.1f}",
+                      delta=f"{d['risk_delta']:+.1f}", delta_color="inverse")
+            c3.metric("Suppliers changed", len(d['changed_suppliers']))
+            if d['changed_suppliers']:
+                st.markdown("**Re-sourced lines:**")
+                st.dataframe(pd.DataFrame(d['changed_suppliers']),
+                             use_container_width=True, hide_index=True)
+            else:
+                st.info("No supplier changes — the plan absorbed the shock via cost only.")
+
     elif page == "📋 AVL Manager":
         from database.db_connect import run_query, run_insert
         from datetime import date
