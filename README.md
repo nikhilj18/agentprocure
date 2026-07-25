@@ -225,9 +225,9 @@ geographic concentration). See the **Roadmap** section below.
 ```
 agentprocure/
 ├── 📊 streamlit_app/            # Streamlit dashboard
-│   ├── app.py                   #   main 6-page dashboard
-│   ├── app_auth.py              #   auth-protected variant
-│   └── streamlit_app/pages/     #   AVL Manager page
+│   ├── dashboard.py             #   shared 7-page UI — single source of truth
+│   ├── app.py                   #   entry point (no auth) → dashboard.render()
+│   └── app_auth.py              #   entry point (login-gated) → dashboard.render()
 ├── 🤖 modules/                  # Core ML / analytics modules
 │   ├── module1_classifier.py    #   Random Forest BOM classification
 │   ├── module2_supplier.py      #   K-Means + TOPSIS supplier ranking

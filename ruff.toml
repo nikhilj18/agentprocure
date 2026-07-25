@@ -6,11 +6,7 @@ line-length = 100
 target-version = "py313"
 
 # venv and generated dirs are not linted.
-# NOTE: streamlit_app/streamlit_app/pages/avl_manager.py is a broken fragment
-# (starts with `elif` at module level, double-nested path) — a leftover that
-# is not valid standalone Python; it is addressed by Task 1.13 (dashboard dedup).
-extend-exclude = ["venv", ".venv", "figures", "results",
-                  "streamlit_app/streamlit_app"]
+extend-exclude = ["venv", ".venv", "figures", "results"]
 
 [lint]
 # E9  = syntax errors, F = pyflakes (undefined names, unused imports/vars).
