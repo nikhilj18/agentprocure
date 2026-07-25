@@ -13,8 +13,9 @@ scipy==1.17.1
 
 # --- Machine learning / forecasting ---
 scikit-learn==1.8.0        # Random Forest classifier, K-Means, SVM
-statsmodels==0.14.6        # time-series support
+statsmodels==0.14.6        # time-series support (ADF test)
 pmdarima==2.1.1            # ARIMA price forecasting (auto_arima)
+matplotlib==3.10.8         # confusion matrices, RL learning curve
 
 # --- Database ---
 psycopg2-binary==2.9.11    # PostgreSQL driver
@@ -32,3 +33,7 @@ pydantic==2.12.5
 python-dotenv==1.2.2
 PyYAML==6.0.3
 bcrypt==5.0.0
+
+# --- Dev / test / lint ---
+pytest==9.0.2
+ruff==0.16.0
