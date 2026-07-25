@@ -24,8 +24,7 @@ psycopg2-binary==2.9.11    # PostgreSQL driver
 
 # --- External APIs ---
 requests==2.33.1           # FRED API (commodity prices)
-anthropic==0.87.0          # RESERVED — not yet used; for the planned agent
-                           # orchestrator (Stage 2.5, see README Roadmap)
+anthropic==0.87.0          # Claude agent orchestrator (Stage 2.5)
 
 # --- Mock ERP service ---
 fastapi==0.135.3

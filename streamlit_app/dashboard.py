@@ -28,7 +28,7 @@ from modules.module5_optimizer  import generate_pareto_scenarios, pareto_frontie
 
 _NAV = ["📤 Upload BOM", "🏷️ Classification", "🏆 Suppliers",
         "💰 Cost Analysis", "⚠️ Risk Assessment", "✅ Recommendations",
-        "🔮 What-If", "📋 AVL Manager"]
+        "🤖 Ask AgentProcure", "🔮 What-If", "📋 AVL Manager"]
 
 
 def render(role="admin", configure=True, auth_user=None):
@@ -547,7 +547,52 @@ def render(role="admin", configure=True, auth_user=None):
         )
 
     # ══════════════════════════════════════════════
-    # PAGE 7 — WHAT-IF SIMULATION (Stage 2.6)
+    # PAGE 7 — ASK AGENTPROCURE (Stage 2.5 orchestrator)
+    # ══════════════════════════════════════════════
+    elif page == "🤖 Ask AgentProcure":
+        st.title("🤖 Ask AgentProcure")
+        st.caption("A Claude-driven agent that calls the five analytics modules "
+                   "as tools and returns a recommendation citing the exact numbers.")
+        if st.session_state.bom_df is None:
+            st.warning("Please load a BOM first (Upload BOM page).")
+            st.stop()
+
+        bom = st.session_state.bom_df[['part_no', 'quantity_required']]\
+            .to_dict('records')
+        goal = st.text_area(
+            "Your goal (natural language)",
+            placeholder="e.g. Source this at lowest risk, or: what happens if our "
+                        "copper supplier is suspended?",
+            height=80)
+
+        if not os.getenv("ANTHROPIC_API_KEY"):
+            st.info("🔑 Set `ANTHROPIC_API_KEY` (see `.env.example`) to run the "
+                    "agent live. The tool layer and grounded loop are implemented "
+                    "and unit-tested; only the Claude call needs a key.")
+
+        if st.button("Ask", type="primary", disabled=not os.getenv("ANTHROPIC_API_KEY")):
+            from agent.orchestrator import ask_agentprocure
+            with st.spinner("Agent is planning and calling tools..."):
+                try:
+                    res = ask_agentprocure(goal, bom)
+                except Exception as e:
+                    st.error(f"Agent error: {e}")
+                    st.stop()
+            st.markdown(res["answer"] or "_(no answer)_")
+            if res["ungrounded_figures"]:
+                st.warning("⚠️ Figures not traced to a tool result: "
+                           + ", ".join(res["ungrounded_figures"]))
+            else:
+                st.success("✅ Every quantitative claim traces to a tool result.")
+            st.caption(f"{len(res['tool_calls'])} tool call(s) · {res['turns']} turn(s) "
+                       f"· model {res['model']}")
+            with st.expander("🔧 Tool calls"):
+                for c in res["tool_calls"]:
+                    st.markdown(f"**{c['name']}** ← `{c['args']}`")
+                    st.json(c["result"])
+
+    # ══════════════════════════════════════════════
+    # PAGE 8 — WHAT-IF SIMULATION (Stage 2.6)
     # ══════════════════════════════════════════════
     elif page == "🔮 What-If":
         st.title("🔮 What-If Simulation")
