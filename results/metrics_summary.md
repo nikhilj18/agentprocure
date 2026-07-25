@@ -9,10 +9,18 @@ Dataset: 45 components · 18 suppliers · 135 AVL entries · 700 PO history reco
 > **Data & evaluation caveat:** the dataset is synthetic (`synthetic_data/generate_data.py`). Component classes are a hardcoded column and risk labels derive from a rule-based composite score, so these metrics demonstrate pipeline correctness, not real-world predictive validity. See the README "Data & Evaluation Caveats" section.
 
 ## Module 1 — BOM Classification (Random Forest)
+
+Out-of-sample, cross-validated (never in-sample). Confusion matrix: `results/rf_confusion_matrix.png`.
+
 | Metric | Value |
 |---|---|
-| Random Forest accuracy (single 80/20 stratified split) | 88.9% |
-| Total parts classified | 25 |
+| CV accuracy (StratifiedKFold(k=5), out-of-sample) | 100.0% ± 0.0% |
+| Balanced accuracy | 100.0% |
+| Macro-F1 / Weighted-F1 | 1.000 / 1.000 |
+| Majority-class baseline | 55.6% |
+| Stratified baseline | 37.8% |
+| **Lift over majority baseline** | **+0.444** |
+| Total parts classified (sample BOM) | 25 |
 | Invalid parts | 0 |
 | Class distribution (valid) | Commodity 44.0% · Critical 28.0% · Custom 28.0% |
 | Top feature drivers | `unit_cost_avg`, `category_enc` |
@@ -28,14 +36,22 @@ Dataset: 45 components · 18 suppliers · 135 AVL entries · 700 PO history reco
 | ARIMA MAPE — average | 10.37% |
 
 ## Module 4 — Risk Assessment (SVM)
+
+Out-of-sample, cross-validated. Confusion matrix: `results/svm_confusion_matrix.png`. The SVM uses `class_weight='balanced'`.
+
 | Metric | Value |
 |---|---|
-| SVM accuracy (**in-sample** — cross-validated metric pending Task 1.1) | 100.0% |
+| CV accuracy (StratifiedKFold(k=5), out-of-sample) | 61.7% ± 24.5% |
+| Balanced accuracy | 57.6% |
+| Macro-F1 / Weighted-F1 | 0.564 / 0.570 |
+| Majority-class baseline | 41.2% |
+| Stratified baseline | 52.9% |
+| **Lift over majority baseline** | **+0.205** |
 | Reliability label balance (Unreliable / Reliable) | 8 / 9 |
 | Average risk score (balanced) | 44.4 / 100 |
 | High / Medium / Low risk parts | 3 / 22 / 0 |
 
-> In-sample accuracy measures memorization, not generalization; it is shown here only as the current baseline and will be replaced by a cross-validated, imbalance-aware metric (Tasks 1.1–1.2).
+> With only ~17 suppliers and near-separable rule-based labels, even cross-validated accuracy is optimistic — hence the balanced-accuracy, macro-F1, and baseline-lift columns. Switching risk to real PO-history-derived signals is the planned Stage 2.2 upgrade.
 
 ## Module 5 — Sourcing Optimizer
 | Scenario | Total value | Avg risk | Swaps |

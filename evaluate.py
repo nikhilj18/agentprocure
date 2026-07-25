@@ -39,14 +39,19 @@ import pandas as pd
 np.random.seed(RANDOM_SEED)
 
 from database.db_connect import run_query, get_backend
-from modules.module1_classifier import classify_bom
+from modules.evaluation import save_confusion_matrix
+from modules.module1_classifier import (
+    classify_bom, load_component_data, engineer_features, evaluate_classifier_cv,
+)
 from modules.module2_supplier import build_supplier_metrics, cluster_suppliers
 from modules.module3_cost import evaluate_arima_accuracy, _COMMODITY_PRICES
-from modules.module4_risk import build_supplier_features, train_svm_classifier
+from modules.module4_risk import build_supplier_features, evaluate_svm_cv
 from modules.module5_optimizer import (
     generate_pareto_scenarios,
     compute_cost_savings_vs_baseline,
 )
+
+RESULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
 
 SAMPLE_BOM_PATH = os.path.join(_REPO_ROOT, "sample_bom.csv")
 METRICS_PATH = os.path.join(_REPO_ROOT, "results", "metrics_summary.md")
@@ -92,14 +97,26 @@ def evaluate():
     class_dist = valid["component_class"].value_counts(normalize=True).mul(100).round(1)
     top_feats = importance.head(2)["feature"].tolist()
 
+    # Out-of-sample, cross-validated evaluation of the RF classifier.
+    comp_feat, feat_cols, _ = engineer_features(load_component_data())
+    rf_eval = evaluate_classifier_cv(comp_feat, feat_cols)
+    save_confusion_matrix(
+        rf_eval["confusion_matrix"], rf_eval["confusion_labels"],
+        os.path.join(RESULTS_DIR, "rf_confusion_matrix.png"),
+        "Random Forest — cross-validated confusion matrix")
+
     # ── Module 3: ARIMA backtest ──────────────────────────────
     mape_by_series, avg_mape = evaluate_arima_accuracy(holdout=3)
     series_len = {k: len(v) for k, v in _COMMODITY_PRICES.items() if v is not None}
 
-    # ── Module 4: SVM risk (currently in-sample — upgraded in 1.1) ─
+    # ── Module 4: SVM risk — out-of-sample cross-validated ────
     features_df = build_supplier_features()
-    _, _, svm_acc_insample, _ = train_svm_classifier(features_df)
+    svm_eval = evaluate_svm_cv(features_df)
     label_counts = np.bincount(features_df["label"].values, minlength=2)
+    save_confusion_matrix(
+        svm_eval["confusion_matrix"], svm_eval["confusion_labels"],
+        os.path.join(RESULTS_DIR, "svm_confusion_matrix.png"),
+        "SVM risk model — cross-validated confusion matrix")
 
     # ── Module 5: scenarios + cost savings ────────────────────
     scenarios = generate_pareto_scenarios(classified)
@@ -119,12 +136,13 @@ def evaluate():
         n_parts=len(classified),
         n_invalid=int((classified["validation_status"] != "Valid").sum()),
         rf_acc=rf_acc,
+        rf_eval=rf_eval,
         class_dist=class_dist.to_dict(),
         top_feats=top_feats,
         mape_by_series=mape_by_series,
         avg_mape=avg_mape,
         series_len=series_len,
-        svm_acc_insample=svm_acc_insample,
+        svm_eval=svm_eval,
         label_counts=label_counts.tolist(),
         scenarios={k: (v["total_value"], v["avg_risk"], len(v["swap_log"]))
                    for k, v in scenarios.items()},
@@ -133,6 +151,21 @@ def evaluate():
         savings=savings,
     )
     return metrics
+
+
+def _cv_rows(ev, model_name):
+    """Markdown table rows for a cross-validated evaluation dict."""
+    std = f" ± {ev['accuracy_std']:.1%}" if ev["accuracy_std"] is not None else ""
+    maj = ev["baselines"]["majority_class"]["accuracy"]
+    strat = ev["baselines"]["stratified"]["accuracy"]
+    return "\n".join([
+        f"| CV accuracy ({ev['cv']}, out-of-sample) | {ev['accuracy_mean']:.1%}{std} |",
+        f"| Balanced accuracy | {ev['balanced_accuracy']:.1%} |",
+        f"| Macro-F1 / Weighted-F1 | {ev['f1_macro']:.3f} / {ev['f1_weighted']:.3f} |",
+        f"| Majority-class baseline | {maj:.1%} |",
+        f"| Stratified baseline | {strat:.1%} |",
+        f"| **Lift over majority baseline** | **+{ev['lift_over_majority']:.3f}** |",
+    ])
 
 
 def render_markdown(m):
@@ -164,10 +197,14 @@ def render_markdown(m):
         "validity. See the README \"Data & Evaluation Caveats\" section.",
         "",
         "## Module 1 — BOM Classification (Random Forest)",
+        "",
+        "Out-of-sample, cross-validated (never in-sample). Confusion matrix: "
+        "`results/rf_confusion_matrix.png`.",
+        "",
         "| Metric | Value |",
         "|---|---|",
-        f"| Random Forest accuracy (single 80/20 stratified split) | {m['rf_acc']:.1%} |",
-        f"| Total parts classified | {m['n_parts']} |",
+        _cv_rows(m["rf_eval"], "RF"),
+        f"| Total parts classified (sample BOM) | {m['n_parts']} |",
         f"| Invalid parts | {m['n_invalid']} |",
         f"| Class distribution (valid) | {dist} |",
         f"| Top feature drivers | `{'`, `'.join(m['top_feats'])}` |",
@@ -182,16 +219,22 @@ def render_markdown(m):
         f"| ARIMA MAPE — average | {m['avg_mape']:.2f}% |",
         "",
         "## Module 4 — Risk Assessment (SVM)",
+        "",
+        "Out-of-sample, cross-validated. Confusion matrix: "
+        "`results/svm_confusion_matrix.png`. The SVM uses "
+        "`class_weight='balanced'`.",
+        "",
         "| Metric | Value |",
         "|---|---|",
-        f"| SVM accuracy (**in-sample** — cross-validated metric pending Task 1.1) | {m['svm_acc_insample']:.1%} |",
+        _cv_rows(m["svm_eval"], "SVM"),
         f"| Reliability label balance (Unreliable / Reliable) | {m['label_counts'][0]} / {m['label_counts'][1]} |",
         f"| Average risk score (balanced) | {m['avg_risk']:.1f} / 100 |",
         f"| High / Medium / Low risk parts | {m['high']} / {m['med']} / {m['low']} |",
         "",
-        "> In-sample accuracy measures memorization, not generalization; it is "
-        "shown here only as the current baseline and will be replaced by a "
-        "cross-validated, imbalance-aware metric (Tasks 1.1–1.2).",
+        "> With only ~17 suppliers and near-separable rule-based labels, even "
+        "cross-validated accuracy is optimistic — hence the balanced-accuracy, "
+        "macro-F1, and baseline-lift columns. Switching risk to real "
+        "PO-history-derived signals is the planned Stage 2.2 upgrade.",
         "",
         "## Module 5 — Sourcing Optimizer",
         "| Scenario | Total value | Avg risk | Swaps |",
@@ -213,12 +256,15 @@ def main():
     md = render_markdown(m)
     with open(METRICS_PATH, "w") as f:
         f.write(md)
+    rf, svm = m["rf_eval"], m["svm_eval"]
     print("\n" + "=" * 60)
     print(f"Wrote {os.path.relpath(METRICS_PATH, _REPO_ROOT)}")
-    print(f"  RF acc={m['rf_acc']:.3f} | SVM in-sample={m['svm_acc_insample']:.3f} "
-          f"| ARIMA avg MAPE={m['avg_mape']}%")
-    print(f"  cost savings vs worst-case = ${m['savings']['savings']:,.2f} "
-          f"({m['savings']['savings_pct']}%)")
+    print(f"  RF  CV acc={rf['accuracy_mean']:.3f} bal={rf['balanced_accuracy']:.3f} "
+          f"macroF1={rf['f1_macro']:.3f} lift=+{rf['lift_over_majority']:.3f}")
+    print(f"  SVM CV acc={svm['accuracy_mean']:.3f} bal={svm['balanced_accuracy']:.3f} "
+          f"macroF1={svm['f1_macro']:.3f} lift=+{svm['lift_over_majority']:.3f}")
+    print(f"  ARIMA avg MAPE={m['avg_mape']}% | cost savings vs worst-case="
+          f"${m['savings']['savings']:,.2f} ({m['savings']['savings_pct']}%)")
 
 
 if __name__ == "__main__":
