@@ -13,6 +13,11 @@ secrets.*
 *.key
 *.pem
 
+# --- Local SQLite fixture (regenerate: python synthetic_data/generate_data.py) ---
+data/*.db
+*.sqlite
+*.sqlite3
+
 # --- Python bytecode / caches ---
 __pycache__/
 *.py[cod]
