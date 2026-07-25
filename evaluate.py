@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+# evaluate.py
+# ─────────────────────────────────────────────────────────────
+# Single, seeded, reproducible evaluation entry point (Task 1.7).
+#
+# Runs the whole AgentProcure pipeline on the canonical sample BOM
+# and regenerates results/metrics_summary.md *programmatically* from
+# the computed numbers, so the report can never drift from reality.
+#
+# Usage:
+#     python evaluate.py            # or: make eval
+#
+# Backend: defaults to the server-less SQLite fixture. If the fixture
+# is empty it is populated automatically (seeded, so it's reproducible).
+# Running twice with the same seed produces byte-identical output.
+#
+# NOTE: This is the reproducible *harness*. The metric upgrades from
+# Part 1 (cross-validated / imbalance-aware accuracy, naive baselines,
+# ARIMA MASE + intervals, confusion matrices) land in Tasks 1.1–1.4 and
+# will be wired into this same file.
+# ─────────────────────────────────────────────────────────────
+
+import os
+import sys
+import warnings
+
+warnings.filterwarnings("ignore")
+
+# Deterministic + server-less by default, before any module import.
+RANDOM_SEED = 42
+os.environ.setdefault("DB_BACKEND", "sqlite")
+
+_REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _REPO_ROOT)
+
+import numpy as np
+import pandas as pd
+
+np.random.seed(RANDOM_SEED)
+
+from database.db_connect import run_query, get_backend
+from modules.module1_classifier import classify_bom
+from modules.module2_supplier import build_supplier_metrics, cluster_suppliers
+from modules.module3_cost import evaluate_arima_accuracy, _COMMODITY_PRICES
+from modules.module4_risk import build_supplier_features, train_svm_classifier
+from modules.module5_optimizer import (
+    generate_pareto_scenarios,
+    compute_cost_savings_vs_baseline,
+)
+
+SAMPLE_BOM_PATH = os.path.join(_REPO_ROOT, "sample_bom.csv")
+METRICS_PATH = os.path.join(_REPO_ROOT, "results", "metrics_summary.md")
+
+
+def _ensure_data():
+    """Populate the SQLite fixture if it's empty (seeded => reproducible)."""
+    try:
+        n = int(run_query("SELECT COUNT(*) AS n FROM component_master")["n"].iloc[0])
+    except Exception:
+        n = 0
+    if n == 0:
+        print("  Fixture empty — generating synthetic data (seeded)...")
+        from synthetic_data import generate_data as gd
+
+        parts = gd.generate_components()
+        sup_df = gd.generate_suppliers()
+        gd.generate_avl(parts, sup_df)
+        gd.generate_po_history(parts, sup_df)
+
+
+def _dataset_counts():
+    counts = {}
+    for t in ("component_master", "supplier_master",
+              "approved_vendor_list", "po_history"):
+        counts[t] = int(run_query(f"SELECT COUNT(*) AS n FROM {t}")["n"].iloc[0])
+    return counts
+
+
+def evaluate():
+    np.random.seed(RANDOM_SEED)
+    print(f"AgentProcure evaluation (backend={get_backend()}, seed={RANDOM_SEED})")
+    print("=" * 60)
+
+    _ensure_data()
+    counts = _dataset_counts()
+
+    bom = pd.read_csv(SAMPLE_BOM_PATH)
+
+    # ── Module 1: classification ──────────────────────────────
+    classified, importance, rf_acc = classify_bom(bom)
+    valid = classified[classified["validation_status"] == "Valid"]
+    class_dist = valid["component_class"].value_counts(normalize=True).mul(100).round(1)
+    top_feats = importance.head(2)["feature"].tolist()
+
+    # ── Module 3: ARIMA backtest ──────────────────────────────
+    mape_by_series, avg_mape = evaluate_arima_accuracy(holdout=3)
+    series_len = {k: len(v) for k, v in _COMMODITY_PRICES.items() if v is not None}
+
+    # ── Module 4: SVM risk (currently in-sample — upgraded in 1.1) ─
+    features_df = build_supplier_features()
+    _, _, svm_acc_insample, _ = train_svm_classifier(features_df)
+    label_counts = np.bincount(features_df["label"].values, minlength=2)
+
+    # ── Module 5: scenarios + cost savings ────────────────────
+    scenarios = generate_pareto_scenarios(classified)
+    savings = compute_cost_savings_vs_baseline(classified)
+    balanced = scenarios["balanced"]
+    bal_df = pd.DataFrame(balanced["recommendations"])
+    avg_risk = float(bal_df["risk_score"].mean())
+    high = int((bal_df["risk_score"] >= 60).sum())
+    med = int(((bal_df["risk_score"] >= 30) & (bal_df["risk_score"] < 60)).sum())
+    low = int((bal_df["risk_score"] < 30).sum())
+    total_value = float(bal_df["line_value"].sum())
+    avg_landed = float(bal_df["landed_cost"].mean())
+    anomalies = int(bal_df["is_price_anomaly"].sum())
+
+    metrics = dict(
+        counts=counts,
+        n_parts=len(classified),
+        n_invalid=int((classified["validation_status"] != "Valid").sum()),
+        rf_acc=rf_acc,
+        class_dist=class_dist.to_dict(),
+        top_feats=top_feats,
+        mape_by_series=mape_by_series,
+        avg_mape=avg_mape,
+        series_len=series_len,
+        svm_acc_insample=svm_acc_insample,
+        label_counts=label_counts.tolist(),
+        scenarios={k: (v["total_value"], v["avg_risk"], len(v["swap_log"]))
+                   for k, v in scenarios.items()},
+        avg_risk=avg_risk, high=high, med=med, low=low,
+        total_value=total_value, avg_landed=avg_landed, anomalies=anomalies,
+        savings=savings,
+    )
+    return metrics
+
+
+def render_markdown(m):
+    c = m["counts"]
+    dist = " · ".join(f"{k} {v}%" for k, v in sorted(m["class_dist"].items()))
+    mape_rows = "\n".join(
+        f"| ARIMA MAPE — {name} (3-mo walk-forward, {m['series_len'].get(name,'?')} mo) | {val:.2f}% |"
+        for name, val in m["mape_by_series"].items()
+    )
+    scen_rows = "\n".join(
+        f"| {name} | ${tv:,.2f} | {ar:.1f} | {sw} |"
+        for name, (tv, ar, sw) in m["scenarios"].items()
+    )
+    sv = m["savings"]
+    lines = [
+        "# AgentProcure — Results Summary",
+        "",
+        "> **Auto-generated by `python evaluate.py` — do not edit by hand.**",
+        "> Deterministic (seed = 42) on the server-less SQLite fixture and the",
+        "> canonical `sample_bom.csv`. Re-run to regenerate.",
+        "",
+        f"Dataset: {c['component_master']} components · {c['supplier_master']} suppliers "
+        f"· {c['approved_vendor_list']} AVL entries · {c['po_history']} PO history records.",
+        "",
+        "> **Data & evaluation caveat:** the dataset is synthetic "
+        "(`synthetic_data/generate_data.py`). Component classes are a hardcoded "
+        "column and risk labels derive from a rule-based composite score, so these "
+        "metrics demonstrate pipeline correctness, not real-world predictive "
+        "validity. See the README \"Data & Evaluation Caveats\" section.",
+        "",
+        "## Module 1 — BOM Classification (Random Forest)",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Random Forest accuracy (single 80/20 stratified split) | {m['rf_acc']:.1%} |",
+        f"| Total parts classified | {m['n_parts']} |",
+        f"| Invalid parts | {m['n_invalid']} |",
+        f"| Class distribution (valid) | {dist} |",
+        f"| Top feature drivers | `{'`, `'.join(m['top_feats'])}` |",
+        "",
+        "## Module 3 — Cost Analysis (ARIMA + FRED)",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Total BOM value (balanced) | ${m['total_value']:,.2f} |",
+        f"| Average landed cost / part | ${m['avg_landed']:.4f} |",
+        f"| Price anomalies flagged | {m['anomalies']} |",
+        mape_rows,
+        f"| ARIMA MAPE — average | {m['avg_mape']:.2f}% |",
+        "",
+        "## Module 4 — Risk Assessment (SVM)",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| SVM accuracy (**in-sample** — cross-validated metric pending Task 1.1) | {m['svm_acc_insample']:.1%} |",
+        f"| Reliability label balance (Unreliable / Reliable) | {m['label_counts'][0]} / {m['label_counts'][1]} |",
+        f"| Average risk score (balanced) | {m['avg_risk']:.1f} / 100 |",
+        f"| High / Medium / Low risk parts | {m['high']} / {m['med']} / {m['low']} |",
+        "",
+        "> In-sample accuracy measures memorization, not generalization; it is "
+        "shown here only as the current baseline and will be replaced by a "
+        "cross-validated, imbalance-aware metric (Tasks 1.1–1.2).",
+        "",
+        "## Module 5 — Sourcing Optimizer",
+        "| Scenario | Total value | Avg risk | Swaps |",
+        "|---|---|---|---|",
+        scen_rows,
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Baseline / optimized landed total | ${sv['baseline_total']:,.2f} / ${sv['optimized_total']:,.2f} |",
+        f"| Cost savings vs. worst-case qualified supplier | ${sv['savings']:,.2f} ({sv['savings_pct']}%) |",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main():
+    os.makedirs(os.path.dirname(METRICS_PATH), exist_ok=True)
+    m = evaluate()
+    md = render_markdown(m)
+    with open(METRICS_PATH, "w") as f:
+        f.write(md)
+    print("\n" + "=" * 60)
+    print(f"Wrote {os.path.relpath(METRICS_PATH, _REPO_ROOT)}")
+    print(f"  RF acc={m['rf_acc']:.3f} | SVM in-sample={m['svm_acc_insample']:.3f} "
+          f"| ARIMA avg MAPE={m['avg_mape']}%")
+    print(f"  cost savings vs worst-case = ${m['savings']['savings']:,.2f} "
+          f"({m['savings']['savings_pct']}%)")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print(f"\n❌ Evaluation failed: {e}", file=sys.stderr)
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
