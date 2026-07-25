@@ -22,6 +22,12 @@ cfg_path = os.path.join(
 with open(cfg_path) as f:
     cfg = yaml.safe_load(f)
 
+# Never rely on the demo cookie key from the tracked YAML in a real
+# deployment — allow an env override (see .env.example / auth_config.yaml).
+cfg.setdefault('cookie', {})['key'] = (
+    os.getenv('AUTH_COOKIE_KEY') or cfg.get('cookie', {}).get('key')
+)
+
 users = cfg['credentials']['usernames']
 
 # ── Session state init ────────────────────────────────────

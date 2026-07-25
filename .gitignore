@@ -9,6 +9,8 @@
 .env *
 .env.*
 *.env
+# keep the template (no real values):
+!.env.example
 secrets.*
 *.key
 *.pem
