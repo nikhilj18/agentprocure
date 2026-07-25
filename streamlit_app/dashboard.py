@@ -219,6 +219,22 @@ def render(role="admin", configure=True, auth_user=None):
                            yaxis={'categoryorder':'total ascending'})
         st.plotly_chart(fig2, use_container_width=True)
 
+        # ── SHAP per-part explanation (Stage 2.3) ──
+        st.divider()
+        st.subheader("🔎 Why was this part classified this way? (SHAP)")
+        valid_parts = valid['part_no'].tolist()
+        pick = st.selectbox("Part", valid_parts, key='shap_part')
+        if pick:
+            from modules.explain import explain_classification
+            reasons = explain_classification(pick, k=3)
+            pcls = df[df['part_no'] == pick]['component_class'].iloc[0]
+            st.caption(f"Predicted class: **{pcls}** — top drivers:")
+            for r in reasons:
+                arrow = "⬆️" if r['direction'] == 'increases' else "⬇️"
+                st.markdown(
+                    f"- {arrow} **{r['feature']}** "
+                    f"(SHAP {r['shap_value']:+.3f})")
+
     # ══════════════════════════════════════════════
     # PAGE 3 — SUPPLIERS
     # ══════════════════════════════════════════════
@@ -404,6 +420,10 @@ def render(role="admin", configure=True, auth_user=None):
 
         # Risk flags detail
         st.subheader("Risk Flags Detail")
+        st.caption("The 0–100 score is a transparent weighted composite of real "
+                   "PO-history signals (single-source HHI, OTIF, lead-time "
+                   "variance, price volatility, country risk, quality); the "
+                   "flags below are its top contributors.")
         for _, row in df.sort_values('risk_score', ascending=False).iterrows():
             icon = risk_colour(row['risk_score'])
             with st.expander(f"{icon} {row['part_no']} — Score: {row['risk_score']}/100 "
