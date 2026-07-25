@@ -22,7 +22,6 @@
 # ─────────────────────────────────────────────────────────────
 
 import sys, os, numpy as np, json
-from datetime import datetime
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 WEIGHT_ARMS = {
@@ -93,7 +92,7 @@ def setup_feedback_table():
             accepted BOOLEAN, reward FLOAT,
             recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
         conn.commit()
-    except Exception as e: conn.rollback()
+    except Exception: conn.rollback()
     finally: cur.close(); conn.close()
 
 # Synthetic "environment": true buyer-acceptance probability per

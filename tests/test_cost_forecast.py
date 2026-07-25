@@ -30,4 +30,7 @@ def test_backtest_reports_mase_vs_naive():
     assert res is not None
     assert res["mape"] is not None and res["mape"] >= 0
     assert res["mase_arima"] > 0 and res["mase_naive"] > 0
-    assert isinstance(res["order"], tuple) and len(res["order"]) == 3
+    # Order is a (p,d,q) tuple when pmdarima is available, else None
+    # (module3 falls back to a linear trend) — tolerate both for CI.
+    assert res["order"] is None or (
+        isinstance(res["order"], tuple) and len(res["order"]) == 3)

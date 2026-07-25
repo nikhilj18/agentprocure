@@ -10,7 +10,9 @@
 
 <!-- ── status / meta badges ── -->
 <p>
-  <img src="https://img.shields.io/badge/status-active-22C55E?style=for-the-badge"/>
+  <a href="https://github.com/nikhilj18/agentprocure/actions/workflows/ci.yml">
+    <img src="https://github.com/nikhilj18/agentprocure/actions/workflows/ci.yml/badge.svg"/>
+  </a>
   <img src="https://img.shields.io/badge/python-3.13-3776AB?style=for-the-badge&logo=python&logoColor=white"/>
   <img src="https://img.shields.io/badge/ML-Random%20Forest%20·%20K--Means%20·%20SVM-F97316?style=for-the-badge"/>
   <img src="https://img.shields.io/badge/forecasting-ARIMA%20+%20FRED-0EA5E9?style=for-the-badge"/>

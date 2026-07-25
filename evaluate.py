@@ -43,8 +43,7 @@ from modules.evaluation import save_confusion_matrix
 from modules.module1_classifier import (
     classify_bom, load_component_data, engineer_features, evaluate_classifier_cv,
 )
-from modules.module2_supplier import build_supplier_metrics, cluster_suppliers
-from modules.module3_cost import evaluate_arima_full, _COMMODITY_PRICES
+from modules.module3_cost import evaluate_arima_full
 from modules.module4_risk import build_supplier_features, evaluate_svm_cv
 from modules.module5_optimizer import (
     generate_pareto_scenarios,
