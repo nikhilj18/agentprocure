@@ -24,7 +24,7 @@ warnings.filterwarnings('ignore')
 from modules.module1_classifier import classify_bom
 from modules.module2_supplier   import build_supplier_metrics, cluster_suppliers, rank_suppliers_for_part
 from modules.module4_risk       import build_supplier_features, train_svm_classifier
-from modules.module5_optimizer  import generate_pareto_scenarios
+from modules.module5_optimizer  import generate_pareto_scenarios, pareto_frontier
 
 _NAV = ["📤 Upload BOM", "🏷️ Classification", "🏆 Suppliers",
         "💰 Cost Analysis", "⚠️ Risk Assessment", "✅ Recommendations",
@@ -63,7 +63,7 @@ def render(role="admin", configure=True, auth_user=None):
 
     # ── Session state (persists across pages) ─────────────────
     for _k in ['bom_df', 'classified', 'importance', 'scenarios', 'metrics_df',
-               'features_df', 'svm_model', 'svm_scaler', 'svm_fcols']:
+               'features_df', 'svm_model', 'svm_scaler', 'svm_fcols', 'frontier']:
         if _k not in st.session_state:
             st.session_state[_k] = None
 
@@ -143,6 +143,10 @@ def render(role="admin", configure=True, auth_user=None):
 
                         scenarios = generate_pareto_scenarios(classified)
                         st.session_state.scenarios = scenarios
+
+                        # MILP cost-vs-risk Pareto frontier (Stage 2.4).
+                        st.session_state.frontier = pareto_frontier(
+                            classified, concentration_cap=0.5)
 
                         st.success("✅ Analysis complete! Navigate to the pages on the left.")
                     except Exception as e:
@@ -452,6 +456,24 @@ def render(role="admin", configure=True, auth_user=None):
             for k, v in scenarios.items()
         ])
         st.dataframe(comp_df, use_container_width=True, hide_index=True)
+
+        # MILP cost-vs-risk Pareto frontier (Stage 2.4).
+        frontier = st.session_state.get('frontier')
+        if frontier:
+            st.subheader("📈 Cost vs Risk — MILP Pareto Frontier")
+            fdf = pd.DataFrame(frontier)
+            fig_p = px.line(
+                fdf.sort_values('total_cost'), x='total_cost', y='avg_risk',
+                markers=True, hover_data=['weight'],
+                labels={'total_cost': 'Total landed cost ($)',
+                        'avg_risk': 'Average risk (0-100)'},
+                title="Each point is a provably-feasible MILP solution "
+                      "(one supplier/part, ≤50% concentration cap)")
+            fig_p.update_traces(line_color='#007bff')
+            fig_p.update_layout(height=360, margin=dict(t=40, b=20))
+            st.plotly_chart(fig_p, use_container_width=True)
+            st.caption("The three named scenarios above are points on this "
+                       "trade-off curve — swept by the cost/risk weight.")
 
         st.divider()
 

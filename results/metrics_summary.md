@@ -61,11 +61,23 @@ Out-of-sample, cross-validated. Confusion matrix: `results/svm_confusion_matrix.
 > With only ~17 suppliers and near-separable rule-based labels, even cross-validated accuracy is optimistic — hence the balanced-accuracy, macro-F1, and baseline-lift columns. **As of Stage 2.2 the 0–100 risk score is no longer SVM-driven**: it is a transparent weighted composite of real PO-history signals (single-source HHI, OTIF, lead-time variance, price volatility, country risk, quality). The SVM is retained only as an optional reliability comparison, evaluated here.
 
 ## Module 5 — Sourcing Optimizer
+
+Legacy greedy scenarios (kept for the dashboard):
 | Scenario | Total value | Avg risk | Swaps |
 |---|---|---|---|
 | balanced | $16,264.53 | 48.2 | 1 |
 | lowest_cost | $16,264.53 | 48.2 | 1 |
 | lowest_risk | $16,264.53 | 48.2 | 1 |
+
+**MILP cost-vs-risk Pareto frontier (Stage 2.4)** — `PuLP`, one-supplier-per-part + a 50% concentration cap, weight swept 0→1. Plot: `results/pareto_frontier.png`.
+
+| weight (cost) | total cost | avg risk |
+|---|---|---|
+| 1.0 | $15,782.64 | 47.6 |
+| 0.9 | $15,826.67 | 47.1 |
+| 0.8 | $15,845.73 | 47.0 |
+| 0.1 | $15,911.76 | 47.0 |
+| 0.0 | $15,912.54 | 47.0 |
 
 | Metric | Value |
 |---|---|

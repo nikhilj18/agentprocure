@@ -16,6 +16,7 @@ scikit-learn==1.8.0        # Random Forest classifier, K-Means, SVM
 statsmodels==0.14.6        # time-series support (ADF test)
 pmdarima==2.1.1            # ARIMA price forecasting (auto_arima)
 matplotlib==3.10.8         # confusion matrices, RL learning curve
+PuLP==3.3.2                # MILP sourcing optimizer + Pareto frontier (Stage 2.4)
 
 # --- Database ---
 psycopg2-binary==2.9.11    # PostgreSQL driver
