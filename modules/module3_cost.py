@@ -23,10 +23,17 @@ from database.db_connect import run_query
 # ─────────────────────────────────────────────
 # COMMODITY CONFIG — copper + aluminum only
 # ─────────────────────────────────────────────
-COMMODITY_FILES = {
-    "copper":   "copper_price_monthly.csv",
-    "aluminum": "aluminum_price_monthly.csv",
+# Commodity series config: {commodity: (cached_csv, FRED_series_id)}.
+# Only copper & aluminum FRED series are cached in data/external/.
+# TODO(1.4): add steel + an energy/freight proxy once a suitable FRED
+# series is fetched (e.g. PPI steel / WTI). Until then the "landed cost
+# forecast" wording is scoped to the modeled commodities only.
+COMMODITY_SERIES = {
+    "copper":   ("copper_price_monthly.csv",   "PCOPPUSDM"),
+    "aluminum": ("aluminum_price_monthly.csv", "PALUMUSDM"),
 }
+# Backward-compatible view used by _load_prices().
+COMMODITY_FILES = {k: v[0] for k, v in COMMODITY_SERIES.items()}
 
 COMPONENT_PRICE_MAP = {
     "MAG-WIRE":   "copper",
@@ -275,6 +282,94 @@ def evaluate_arima_accuracy(holdout=3):
 
 
 # ─────────────────────────────────────────────
+# STEP 3c: RICHER BACKTEST — MASE vs naive, order + ADF (Task 1.4)
+# ─────────────────────────────────────────────
+def select_arima_order(price_series):
+    """Fit auto_arima (AIC, stepwise) and return the chosen (p,d,q).
+    Returns None if pmdarima is unavailable or fitting fails."""
+    try:
+        from pmdarima import auto_arima
+        n = len(price_series)
+        model = auto_arima(
+            price_series, start_p=0, max_p=min(3, n // 3),
+            start_q=0, max_q=min(3, n // 3), d=None, seasonal=False,
+            information_criterion='aic', stepwise=True,
+            suppress_warnings=True, error_action='ignore')
+        return tuple(model.order)
+    except Exception:
+        return None
+
+
+def _adf_pvalue(series):
+    """ADF stationarity test p-value (justifies the differencing order d).
+    Small p (<0.05) => already stationary (supports d=0)."""
+    try:
+        from statsmodels.tsa.stattools import adfuller
+        return round(float(adfuller(series)[1]), 4)
+    except Exception:
+        return None
+
+
+def backtest_arima_full(price_series, holdout=3):
+    """Walk-forward backtest reporting ARIMA vs a naive (persistence)
+    baseline. Returns a dict with MAPE, MASE for ARIMA and naive, the
+    chosen (p,d,q), the ADF p-value, and the backtest window length.
+
+    MASE = MAE(forecast) / MAE(in-sample one-step naive on the training
+    window). MASE < 1 means the forecast beats a naive one-step model.
+    """
+    series = [float(x) for x in price_series]
+    n = len(series)
+    if n < holdout + 4:
+        return None
+
+    train, actual = series[:-holdout], series[-holdout:]
+
+    # ARIMA forecast for the holdout.
+    arima_fc, _, _ = forecast_price_arima(train, steps=holdout)
+    # Naive / persistence baseline: repeat the last observed value.
+    naive_fc = [train[-1]] * holdout
+
+    def _mae(f):
+        return float(np.mean([abs(a - p) for a, p in zip(actual, f)]))
+
+    def _mape(f):
+        errs = [abs((a - p) / a) for a, p in zip(actual, f) if a != 0]
+        return round(float(np.mean(errs) * 100), 2) if errs else None
+
+    # MASE scale = in-sample one-step naive MAE on the training window.
+    scale = float(np.mean(np.abs(np.diff(train))))
+    if scale == 0:
+        scale = 1e-9
+
+    return {
+        "mape": _mape(arima_fc),
+        "mase_arima": round(_mae(arima_fc) / scale, 3),
+        "mase_naive": round(_mae(naive_fc) / scale, 3),
+        "order": select_arima_order(train),
+        "adf_pvalue": _adf_pvalue(train),
+        "backtest_window": n,
+        "holdout": holdout,
+    }
+
+
+def evaluate_arima_full(holdout=3):
+    """Richer backtest for every loaded FRED series (Task 1.4).
+    Returns {commodity: {mape, mase_arima, mase_naive, order, ...}}.
+    Logs the chosen ARIMA order per series at runtime."""
+    results = {}
+    for name, df in _COMMODITY_PRICES.items():
+        if df is not None and not df.empty:
+            res = backtest_arima_full(df["value"].astype(float).tolist(), holdout)
+            if res is not None:
+                results[name] = res
+                print(f"  ARIMA[{name}] chosen order (p,d,q)={res['order']} "
+                      f"| ADF p={res['adf_pvalue']} | MASE={res['mase_arima']} "
+                      f"(naive {res['mase_naive']})")
+    return results
+
+
+# ─────────────────────────────────────────────
 # STEP 4: ANOMALY DETECTION
 # ─────────────────────────────────────────────
 def check_price_anomaly(current_quote, forecast_price, threshold=0.15):
@@ -384,14 +479,17 @@ if __name__ == "__main__":
             print(f"    └─ index {ctx['current_index']:.3f} "
                   f"({ctx['trend']}) as of {ctx['last_date']}")
 
-    # Forecast accuracy backtest (MAPE) on the FRED commodity series
-    print(f"\n  ARIMA forecast accuracy (walk-forward backtest, 3-month holdout):")
-    mape_by_series, avg_mape = evaluate_arima_accuracy(holdout=3)
-    for name, mape in mape_by_series.items():
-        print(f"    {name:10s} MAPE: {mape:.2f}%")
-    if avg_mape is not None:
-        print(f"    {'AVERAGE':10s} MAPE: {avg_mape:.2f}%")
-    else:
+    # Forecast accuracy backtest — MAPE + MASE vs a naive baseline
+    print(f"\n  ARIMA backtest (walk-forward, 3-month holdout) — MASE < 1 beats naive:")
+    full = evaluate_arima_full(holdout=3)
+    print(f"\n  {'Series':10s} {'MAPE':>7} {'MASE':>7} {'naive':>7} "
+          f"{'order':>10} {'ADF p':>7} {'window':>7}")
+    print("  " + "-" * 62)
+    for name, r in full.items():
+        print(f"  {name:10s} {r['mape']:>6.2f}% {r['mase_arima']:>7.3f} "
+              f"{r['mase_naive']:>7.3f} {str(r['order']):>10} "
+              f"{str(r['adf_pvalue']):>7} {r['backtest_window']:>7}")
+    if not full:
         print("    (not enough data to backtest)")
 
     print(f"\n✅ Module 3 with FRED integration complete!\n")

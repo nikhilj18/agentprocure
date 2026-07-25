@@ -26,14 +26,21 @@ Out-of-sample, cross-validated (never in-sample). Confusion matrix: `results/rf_
 | Top feature drivers | `unit_cost_avg`, `category_enc` |
 
 ## Module 3 — Cost Analysis (ARIMA + FRED)
+
+Walk-forward backtest (3-month holdout) with a naive persistence baseline. **MASE < 1 means ARIMA beats a one-step naive forecast**; order chosen by AIC (`auto_arima`), differencing justified by ADF.
+
+| Series | MAPE | ARIMA MASE | naive MASE | order (p,d,q) | ADF p | window (mo) |
+|---|---|---|---|---|---|---|
+| copper | 13.74% | 6.226 | 6.279 | (1, 1, 0) | 0.572 | 98 |
+| aluminum | 7.00% | 2.519 | 2.409 | (0, 1, 1) | 0.5779 | 98 |
+
+Average ARIMA MAPE: **10.37%**. Note the MASE values > 1: over a 3-month horizon ARIMA only marginally beats persistence for copper and slightly trails it for aluminum — the forecast's real value is the 95% prediction interval (shown on the dashboard cost chart), not point accuracy.
+
 | Metric | Value |
 |---|---|
 | Total BOM value (balanced) | $16,180.78 |
 | Average landed cost / part | $18.8795 |
 | Price anomalies flagged | 0 |
-| ARIMA MAPE — copper (3-mo walk-forward, 98 mo) | 13.74% |
-| ARIMA MAPE — aluminum (3-mo walk-forward, 98 mo) | 7.00% |
-| ARIMA MAPE — average | 10.37% |
 
 ## Module 4 — Risk Assessment (SVM)
 

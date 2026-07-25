@@ -44,7 +44,7 @@ from modules.module1_classifier import (
     classify_bom, load_component_data, engineer_features, evaluate_classifier_cv,
 )
 from modules.module2_supplier import build_supplier_metrics, cluster_suppliers
-from modules.module3_cost import evaluate_arima_accuracy, _COMMODITY_PRICES
+from modules.module3_cost import evaluate_arima_full, _COMMODITY_PRICES
 from modules.module4_risk import build_supplier_features, evaluate_svm_cv
 from modules.module5_optimizer import (
     generate_pareto_scenarios,
@@ -105,9 +105,10 @@ def evaluate():
         os.path.join(RESULTS_DIR, "rf_confusion_matrix.png"),
         "Random Forest — cross-validated confusion matrix")
 
-    # ── Module 3: ARIMA backtest ──────────────────────────────
-    mape_by_series, avg_mape = evaluate_arima_accuracy(holdout=3)
-    series_len = {k: len(v) for k, v in _COMMODITY_PRICES.items() if v is not None}
+    # ── Module 3: ARIMA backtest (MAPE + MASE vs naive) ───────
+    arima = evaluate_arima_full(holdout=3)
+    mapes = [r["mape"] for r in arima.values() if r["mape"] is not None]
+    avg_mape = round(float(np.mean(mapes)), 2) if mapes else None
 
     # ── Module 4: SVM risk — out-of-sample cross-validated ────
     features_df = build_supplier_features()
@@ -139,9 +140,8 @@ def evaluate():
         rf_eval=rf_eval,
         class_dist=class_dist.to_dict(),
         top_feats=top_feats,
-        mape_by_series=mape_by_series,
+        arima=arima,
         avg_mape=avg_mape,
-        series_len=series_len,
         svm_eval=svm_eval,
         label_counts=label_counts.tolist(),
         scenarios={k: (v["total_value"], v["avg_risk"], len(v["swap_log"]))
@@ -171,9 +171,10 @@ def _cv_rows(ev, model_name):
 def render_markdown(m):
     c = m["counts"]
     dist = " · ".join(f"{k} {v}%" for k, v in sorted(m["class_dist"].items()))
-    mape_rows = "\n".join(
-        f"| ARIMA MAPE — {name} (3-mo walk-forward, {m['series_len'].get(name,'?')} mo) | {val:.2f}% |"
-        for name, val in m["mape_by_series"].items()
+    arima_rows = "\n".join(
+        f"| {name} | {r['mape']:.2f}% | {r['mase_arima']} | {r['mase_naive']} "
+        f"| {r['order']} | {r['adf_pvalue']} | {r['backtest_window']} |"
+        for name, r in m["arima"].items()
     )
     scen_rows = "\n".join(
         f"| {name} | ${tv:,.2f} | {ar:.1f} | {sw} |"
@@ -210,13 +211,26 @@ def render_markdown(m):
         f"| Top feature drivers | `{'`, `'.join(m['top_feats'])}` |",
         "",
         "## Module 3 — Cost Analysis (ARIMA + FRED)",
+        "",
+        "Walk-forward backtest (3-month holdout) with a naive persistence "
+        "baseline. **MASE < 1 means ARIMA beats a one-step naive forecast**; "
+        "order chosen by AIC (`auto_arima`), differencing justified by ADF.",
+        "",
+        "| Series | MAPE | ARIMA MASE | naive MASE | order (p,d,q) | ADF p | window (mo) |",
+        "|---|---|---|---|---|---|---|",
+        arima_rows,
+        "",
+        f"Average ARIMA MAPE: **{m['avg_mape']:.2f}%**. Note the MASE values > 1: "
+        "over a 3-month horizon ARIMA only marginally beats persistence for copper "
+        "and slightly trails it for aluminum — the forecast's real value is the "
+        "95% prediction interval (shown on the dashboard cost chart), not point "
+        "accuracy.",
+        "",
         "| Metric | Value |",
         "|---|---|",
         f"| Total BOM value (balanced) | ${m['total_value']:,.2f} |",
         f"| Average landed cost / part | ${m['avg_landed']:.4f} |",
         f"| Price anomalies flagged | {m['anomalies']} |",
-        mape_rows,
-        f"| ARIMA MAPE — average | {m['avg_mape']:.2f}% |",
         "",
         "## Module 4 — Risk Assessment (SVM)",
         "",

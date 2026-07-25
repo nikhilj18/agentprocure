@@ -315,6 +315,49 @@ elif page == "💰 Cost Analysis":
     fig.update_layout(height=400, margin=dict(t=20,b=20))
     st.plotly_chart(fig, use_container_width=True)
 
+    # ── ARIMA price forecast with 95% prediction interval (Task 1.4) ──
+    st.divider()
+    st.subheader("📈 Commodity Price Forecast — 95% Prediction Interval")
+    from modules.module3_cost import get_price_history_blended, forecast_price_arima
+    fc_part = st.selectbox("Select a part to forecast its price path:",
+                           df['part_no'].tolist(), key='cost_forecast_part')
+    if fc_part:
+        hist, fred_used = get_price_history_blended(fc_part)
+        if hist is None or hist.empty:
+            st.info("No price history available for this part.")
+        else:
+            price_col = 'blended_price' if 'blended_price' in hist.columns else 'avg_price'
+            series = hist[price_col].astype(float).tolist()
+            steps = 3
+            point, lower, upper = forecast_price_arima(series, steps=steps)
+
+            hist_x = list(pd.to_datetime(hist['month']))
+            future_x = [hist_x[-1] + pd.DateOffset(months=i) for i in range(1, steps + 1)]
+
+            fig_fc = go.Figure()
+            fig_fc.add_trace(go.Scatter(
+                x=hist_x, y=series, mode='lines+markers', name='History',
+                line=dict(color='#007bff')))
+            # 95% band: upper then lower filled to it
+            fig_fc.add_trace(go.Scatter(
+                x=future_x, y=upper, mode='lines', name='95% upper',
+                line=dict(width=0), showlegend=False))
+            fig_fc.add_trace(go.Scatter(
+                x=future_x, y=lower, mode='lines', name='95% interval',
+                line=dict(width=0), fill='tonexty',
+                fillcolor='rgba(40,167,69,0.20)'))
+            fig_fc.add_trace(go.Scatter(
+                x=future_x, y=point, mode='lines+markers', name='Forecast',
+                line=dict(color='#28a745', dash='dash')))
+            fig_fc.update_layout(
+                height=360, margin=dict(t=20, b=20),
+                xaxis_title='Month', yaxis_title='Price',
+                legend=dict(orientation='h', yanchor='bottom', y=1.02))
+            st.plotly_chart(fig_fc, use_container_width=True)
+            src = "FRED-calibrated blended price" if fred_used else "PO-history price"
+            st.caption(f"Source: {src}. Forecast via ARIMA (auto-selected order); "
+                       f"shaded band is the 95% prediction interval.")
+
 # ══════════════════════════════════════════════
 # PAGE 5 — RISK ASSESSMENT
 # ══════════════════════════════════════════════
