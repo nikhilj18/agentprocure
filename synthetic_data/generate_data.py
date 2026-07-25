@@ -7,10 +7,32 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
 import random
 from datetime import date, timedelta
-from database.db_connect import run_insert_many, run_query
+from database.db_connect import run_insert_many, run_query, run_insert, get_backend
 
 np.random.seed(42)
 random.seed(42)
+
+
+# ──────────────────────────────────────────────
+# IDEMPOTENCY: clear existing rows before regenerating
+# ──────────────────────────────────────────────
+def reset_tables():
+    """Clear all data so generate_data.py is idempotent — re-running it
+    produces the same 45/18/135/700 rather than appending duplicates
+    (supplier_master / po_history use plain INSERT). Backend-aware:
+    Postgres TRUNCATE ... RESTART IDENTITY resets serial IDs to 1;
+    SQLite DELETE achieves the same (rowid restarts from 1 when empty)."""
+    print("Resetting tables (idempotent regenerate)...")
+    # Child tables first so foreign keys are satisfied.
+    tables = ["po_history", "approved_vendor_list",
+              "sourcing_recommendations", "bom_input",
+              "supplier_master", "component_master"]
+    if get_backend() == "postgres":
+        run_insert("TRUNCATE " + ", ".join(tables)
+                   + " RESTART IDENTITY CASCADE", ())
+    else:
+        for t in tables:
+            run_insert(f"DELETE FROM {t}", ())
 
 # ──────────────────────────────────────────────
 # SECTION 1: 45 COMPONENTS
@@ -253,6 +275,7 @@ if __name__ == "__main__":
     print("  AgentProcure — Synthetic Data Generator")
     print("="*50)
 
+    reset_tables()
     part_nos    = generate_components()
     supplier_df = generate_suppliers()
     generate_avl(part_nos, supplier_df)
