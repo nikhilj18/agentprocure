@@ -246,8 +246,11 @@ def render_markdown(m):
         "",
         "> With only ~17 suppliers and near-separable rule-based labels, even "
         "cross-validated accuracy is optimistic — hence the balanced-accuracy, "
-        "macro-F1, and baseline-lift columns. Switching risk to real "
-        "PO-history-derived signals is the planned Stage 2.2 upgrade.",
+        "macro-F1, and baseline-lift columns. **As of Stage 2.2 the 0–100 risk "
+        "score is no longer SVM-driven**: it is a transparent weighted composite "
+        "of real PO-history signals (single-source HHI, OTIF, lead-time variance, "
+        "price volatility, country risk, quality). The SVM is retained only as an "
+        "optional reliability comparison, evaluated here.",
         "",
         "## Module 5 — Sourcing Optimizer",
         "| Scenario | Total value | Avg risk | Swaps |",

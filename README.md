@@ -204,11 +204,13 @@ deliberate capstone choice; read the metrics accordingly:
   `unit_cost_avg`, which is why its cross-validated accuracy is ~100%. It
   demonstrates a correct classification pipeline, **not** real-world predictive
   power on unlabeled parts.
-- **Risk reliability label (SVM target)** is derived from a **rule-based
-  weighted composite** of PO-history stats (OTIF, quality, lead-time
-  stability, price stability, trend) thresholded at 0.65. The SVM predicts that
-  rule; out-of-sample it scores ~62% (vs a 41% majority baseline) — honest, but
-  it is learning a synthetic rule, not observed supply disruptions.
+- **Supply-risk score (0–100)** is now **signal-driven** (Stage 2.2 ✅): a
+  transparent weighted composite of *real* PO-history signals — single-source
+  HHI, OTIF, lead-time variance, price volatility, country risk, and quality —
+  with documented weights in `modules/module4_risk.py`. The older **SVM
+  reliability label** (a rule-based composite thresholded at 0.65) is *synthetic*
+  and is retained only as an optional comparison (out-of-sample ~62% vs a 41%
+  majority baseline); it no longer drives the risk score.
 - **PO history, prices, and OTIF** are simulated from per-supplier reliability
   profiles; ARIMA runs on **real FRED** copper/aluminum series but the blended
   part prices are synthetic.

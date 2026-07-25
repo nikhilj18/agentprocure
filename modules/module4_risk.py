@@ -228,107 +228,137 @@ def predict_reliability(supplier_id, model, scaler, features_df, feature_cols):
 
 
 # ─────────────────────────────────────────────
-# STEP 4: RISK SCORE
+# STEP 4: TRANSPARENT, SIGNAL-DRIVEN RISK (Stage 2.2)
 # ─────────────────────────────────────────────
-def compute_risk_score(part_no, supplier_id, component_class,
-                       model, scaler, features_df, feature_cols):
-    """
-    Computes 0-100 risk score. Now also considers:
-    - Composite score (not just binary SVM output)
-    - Trend direction (improving supplier gets a break)
-    """
-    flags      = []
-    risk_score = 0
+# Illustrative static country-risk scores (0 = low, 1 = high). A real
+# system would source these from an index (e.g. supply-chain / political
+# risk). Documented as illustrative — not a claim about any country.
+COUNTRY_RISK = {
+    'USA': 0.10, 'Germany': 0.15, 'South Korea': 0.30, 'India': 0.40,
+    'Taiwan': 0.45, 'China': 0.50, 'Vietnam': 0.50,
+}
+_DEFAULT_COUNTRY_RISK = 0.45
 
+# Composite weights (sum to 1.0). Documented so the score is auditable.
+RISK_WEIGHTS = {
+    'single_source': 0.28,   # HHI concentration over qualified suppliers
+    'otif':          0.20,   # 1 - on-time-in-full rate
+    'lead_time':     0.16,   # lead-time variability (std)
+    'price_vol':     0.14,   # unit-price volatility (CV)
+    'geo':           0.12,   # country concentration / country risk
+    'quality':       0.10,   # 1 - quality pass rate
+}
+
+
+def part_supplier_hhi(part_no):
+    """Herfindahl-Hirschman Index of sourcing concentration for a part,
+    from real PO-volume shares across its qualified suppliers.
+
+    HHI in (0, 1]: 1.0 = single source (max concentration); 1/n for n
+    equal suppliers. Falls back to equal shares over qualified AVL
+    suppliers when there is no PO history yet."""
+    po = run_query(
+        "SELECT supplier_id, SUM(quantity) AS q FROM po_history "
+        "WHERE part_no=%s GROUP BY supplier_id", params=(part_no,))
+    if not po.empty and po['q'].sum() > 0:
+        shares = (po['q'] / po['q'].sum()).values
+        return float((shares ** 2).sum())
+    avl = run_query(
+        "SELECT COUNT(*) AS n FROM approved_vendor_list "
+        "WHERE part_no=%s AND qualification_status='Qualified'",
+        params=(part_no,))
+    n = int(avl['n'].iloc[0]) if not avl.empty else 0
+    return 1.0 if n <= 1 else 1.0 / n
+
+
+def _clip01(x):
+    return max(0.0, min(1.0, float(x)))
+
+
+def compute_risk_signals(part_no, supplier_id, component_class,
+                         features_df=None):
+    """Transparent supply-risk score (0-100) from REAL PO-history signals
+    (Stage 2.2) — replaces the synthetic SVM-label-driven score as the
+    primary risk. Returns (score, flags, breakdown) where breakdown maps
+    each signal to its 0-1 risk value and weighted point contribution.
+
+    Signals (each normalized so 1.0 = worst):
+      single_source : HHI of PO-volume concentration across suppliers
+      otif          : 1 - on-time-in-full rate
+      lead_time     : lead-time std / 25 (clipped)
+      price_vol     : unit-price CV / 0.25 (clipped)
+      geo           : static country-risk score for the supplier's country
+      quality       : 1 - quality pass rate
+    A lifecycle penalty (EOL/Obsolete/NRND) and a critical-single-source
+    bump are added on top of the weighted composite."""
+    if features_df is None:
+        features_df = build_supplier_features()
     sup_row = features_df[features_df['supplier_id'] == supplier_id]
     if sup_row.empty:
-        return 75, ['Supplier not in performance database']
-
+        return 75, ['supplier_not_in_performance_history'], {}
     sup = sup_row.iloc[0]
 
-    # ── Factor 1: SVM Reliability (0-30 points) ──
-    reliability, confidence = predict_reliability(
-        supplier_id, model, scaler, features_df, feature_cols)
+    hhi = part_supplier_hhi(part_no)
+    signals = {
+        'single_source': _clip01(hhi),
+        'otif':          _clip01(1.0 - float(sup['otif_rate'])),
+        'lead_time':     _clip01(float(sup['lead_time_std']) / 25.0),
+        'price_vol':     _clip01(float(sup['price_cv']) / 0.25),
+        'geo':           COUNTRY_RISK.get(sup['country'], _DEFAULT_COUNTRY_RISK),
+        'quality':       _clip01(1.0 - float(sup['quality_rate'])),
+    }
+    breakdown = {k: {'risk': round(v, 3),
+                     'points': round(100 * RISK_WEIGHTS[k] * v, 1)}
+                 for k, v in signals.items()}
+    score = sum(b['points'] for b in breakdown.values())
 
-    composite = float(sup['composite_score'])
+    flags = []
+    # Human-readable flags for the largest contributors.
+    labels = {
+        'single_source': lambda v: (f"single_source (HHI={v:.2f})" if v > 0.9
+                                     else f"sourcing_concentration (HHI={v:.2f})"),
+        'otif':      lambda v: f"low_otif ({(1-v)*100:.0f}% on-time)",
+        'lead_time': lambda v: f"lead_time_variability (std~{v*25:.0f}d)",
+        'price_vol': lambda v: f"price_volatility (CV={v*0.25:.0%})",
+        'geo':       lambda v: f"country_risk ({sup['country']}, {v:.2f})",
+        'quality':   lambda v: f"quality_shortfall ({(1-v)*100:.0f}% pass)",
+    }
+    for k, v in sorted(signals.items(), key=lambda kv: -breakdown[kv[0]]['points']):
+        if breakdown[k]['points'] >= 4:
+            flags.append(labels[k](v))
 
-    if reliability == 'Unreliable':
-        # Scale penalty by how unreliable (composite 0.0 = 30pts, 0.64 = 5pts)
-        penalty = int(30 * (1.0 - composite / 0.65))
-        risk_score += max(5, penalty)
-        flags.append(f'unreliable_supplier (SVM: {confidence:.0%}, '
-                     f'composite: {composite:.2f})')
-    elif composite < 0.75:
-        risk_score += 8
-        flags.append(f'borderline_reliability (composite: {composite:.2f})')
-
-    # ── Trend bonus: improving supplier gets risk reduction ──
-    otif_trend = float(sup['otif_trend'])
-    if otif_trend > 0.05:
-        risk_score = max(0, risk_score - 5)
-        flags.append(f'improving_trend (OTIF +{otif_trend:.0%} H2 vs H1)')
-    elif otif_trend < -0.10:
-        risk_score += 8
-        flags.append(f'degrading_trend (OTIF {otif_trend:.0%} H2 vs H1)')
-
-    # ── Factor 2: Lead Time Exposure (0-20 points) ──
-    avg_lt = float(sup['avg_lead_time'])
-    if avg_lt > 56:
-        risk_score += 20
-        flags.append(f'long_lead_time ({avg_lt:.0f} days)')
-    elif avg_lt > 42:
-        risk_score += 10
-        flags.append(f'moderate_lead_time ({avg_lt:.0f} days)')
-
-    # ── Factor 3: Single Source Risk (0-20 points) ──
-    avl_count_df = run_query(
-        "SELECT COUNT(*) as n FROM approved_vendor_list WHERE part_no=%s",
-        params=(part_no,)
-    )
-    avl_count = int(avl_count_df['n'].iloc[0])
-    if avl_count == 1:
-        risk_score += 20
-        flags.append('single_source')
-        if component_class == 'Critical':
-            risk_score += 5
-            flags.append('critical_single_source')
-    elif avl_count == 2:
-        risk_score += 8
-        flags.append('limited_sourcing (2 suppliers only)')
-
-    # ── Factor 4: Price Volatility (0-15 points) ──
-    price_cv = float(sup['price_cv'])
-    if price_cv > 0.20:
-        risk_score += 15
-        flags.append(f'high_price_volatility (CV={price_cv:.0%})')
-    elif price_cv > 0.10:
-        risk_score += 7
-        flags.append(f'moderate_price_volatility (CV={price_cv:.0%})')
-
-    # ── Factor 5: Lifecycle Status (0-10 points) ──
-    lifecycle_df = run_query(
-        "SELECT lifecycle_status FROM component_master WHERE part_no=%s",
-        params=(part_no,)
-    )
-    if not lifecycle_df.empty:
-        status = lifecycle_df['lifecycle_status'].iloc[0]
+    # Lifecycle penalty (real component attribute).
+    lc = run_query("SELECT lifecycle_status FROM component_master WHERE part_no=%s",
+                   params=(part_no,))
+    if not lc.empty:
+        status = lc['lifecycle_status'].iloc[0]
         if status in ('EOL', 'Obsolete'):
-            risk_score += 10
+            score += 10
             flags.append(f'lifecycle_{status.lower()}')
         elif status == 'NRND':
-            risk_score += 5
+            score += 5
             flags.append('lifecycle_nrnd')
+    # Critical single-source escalation.
+    if component_class == 'Critical' and signals['single_source'] > 0.9:
+        score += 5
+        flags.append('critical_single_source')
 
-    # ── Factor 6: ISO / ESG (0-5 points) ──
-    if not bool(sup['iso_certified']):
-        risk_score += 5
-        flags.append('no_iso_certification')
-
-    risk_score = min(100, risk_score)
+    score = int(min(100, round(score)))
     if not flags:
         flags.append('no_significant_risk')
+    return score, flags, breakdown
 
-    return risk_score, flags
+
+def compute_risk_score(part_no, supplier_id, component_class,
+                       model=None, scaler=None, features_df=None,
+                       feature_cols=None):
+    """0-100 supply-risk score. As of Stage 2.2 this delegates to the
+    transparent, PO-history-derived composite (compute_risk_signals).
+    The SVM (model/scaler) is retained only as an optional comparison and
+    no longer drives the score. Signature is unchanged for callers."""
+    score, flags, _ = compute_risk_signals(
+        part_no, supplier_id, component_class, features_df)
+    return score, flags
 
 
 # ─────────────────────────────────────────────
