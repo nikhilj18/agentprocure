@@ -313,6 +313,22 @@ FRED_API_KEY=
 
 </details>
 
+<!-- ░░░░░░░░░░░░░░░░░░░░░░░░ DEMO ░░░░░░░░░░░░░░░░░░░░░░░░ -->
+## 🌐 Public Demo (read-only)
+
+The app is deploy-ready with **zero server dependencies** — the bundled SQLite
+fixture self-seeds on first run:
+
+```bash
+# Locally, in read-only demo mode:
+DB_BACKEND=sqlite DEMO_MODE=true streamlit run streamlit_app/app.py
+```
+
+To publish on **Streamlit Community Cloud**: point it at `streamlit_app/app.py`,
+add `DB_BACKEND=sqlite` and `DEMO_MODE=true` (and optionally `ANTHROPIC_API_KEY`
+for the agent) as secrets, and deploy. `DEMO_MODE` disables AVL writes and shows
+a read-only banner. *(Live URL goes here once deployed.)*
+
 <!-- ░░░░░░░░░░░░░░░░░░░░░░░░ ROADMAP ░░░░░░░░░░░░░░░░░░░░░░░░ -->
 <a id="roadmap"></a>
 ## 🗺️ Roadmap
@@ -327,7 +343,7 @@ make **AgentProcure** live up to its name. They are tracked in priority order:
 | **2.3 — Explainability (SHAP)** | Per-prediction SHAP explanations for the classifier and risk model, surfaced in the dashboard. | Stakeholders trust models they can interrogate. |
 | **2.4 — True MILP optimization** | Reformulate sourcing as a constrained multi-objective MILP and plot a real cost-vs-risk **Pareto frontier**. | The three current "scenarios" resolve to the same plan — they are not yet a real trade-off curve. |
 | **2.6 — What-if simulation** | "Suspend supplier X" / "copper +Z%" / demand-surge scenarios with before/after deltas. | Cheap, demo-friendly, directly useful to buyers. |
-| **2.7 — Public read-only demo** | Deploy on Streamlit Community Cloud backed by the bundled SQLite fixture (no server). | A live link beats any metric. |
+| **2.7 — Public read-only demo** 🟡 | Deploy-ready: the SQLite fixture self-seeds on first run and `DEMO_MODE=true` makes the app read-only (no AVL writes). One-click deploy on Streamlit Community Cloud (`streamlit_app/app.py`); needs the maintainer's account. | A live link beats any metric. |
 
 <!-- ░░░░░░░░░░░░░░░░░░░░░░░░ AUTHOR ░░░░░░░░░░░░░░░░░░░░░░░░ -->
 ## 👤 Author

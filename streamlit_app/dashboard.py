@@ -31,20 +31,49 @@ _NAV = ["📤 Upload BOM", "🏷️ Classification", "🏆 Suppliers",
         "🤖 Ask AgentProcure", "🔮 What-If", "📋 AVL Manager"]
 
 
+_DEMO = os.getenv("DEMO_MODE", "").strip().lower() in ("1", "true", "yes")
+
+
+@st.cache_resource
+def _ensure_demo_data():
+    """On a fresh (server-less) deploy the SQLite fixture is empty — seed it
+    once, seeded so it's deterministic. Cached so it runs a single time."""
+    from database.db_connect import get_backend, run_query
+    if get_backend() != "sqlite":
+        return False
+    try:
+        n = int(run_query("SELECT COUNT(*) AS n FROM component_master")["n"].iloc[0])
+    except Exception:
+        n = 0
+    if n == 0:
+        from synthetic_data import generate_data as gd
+        parts = gd.generate_components()
+        sup = gd.generate_suppliers()
+        gd.generate_avl(parts, sup)
+        gd.generate_po_history(parts, sup)
+    return True
+
+
 def render(role="admin", configure=True, auth_user=None):
     """Render the full dashboard. `role` gates write actions; `configure`
     controls whether st.set_page_config is called here (app_auth calls it
     itself before the login screen); `auth_user` adds a signed-in sidebar."""
     _can_run = role in (None, "admin", "buyer")
     _can_edit = role in (None, "admin", "buyer")
+    if _DEMO:
+        _can_edit = False          # read-only public demo: no AVL writes
 
     if configure:
         st.set_page_config(page_title="AgentProcure", page_icon="🔧",
                            layout="wide", initial_sidebar_state="expanded")
 
+    _ensure_demo_data()            # self-seed the fixture on a fresh deploy
+
     # ── Sidebar ───────────────────────────────────────────────
     st.sidebar.title("🔧 AgentProcure")
     st.sidebar.caption("Procurement Decision Intelligence")
+    if _DEMO:
+        st.sidebar.info("🌐 Public read-only demo — AVL editing disabled.")
     if auth_user:
         badge = {'admin': '🔴 Admin', 'buyer': '🟡 Buyer',
                  'viewer': '🟢 Viewer'}.get(role, '⚪')
