@@ -1,6 +1,6 @@
 # CHANGES — AgentProcure engineering pass
 
-Summary of the corrections applied per the engineering handoff. Every commit
+Summary of the corrections applied in this engineering pass. Every commit
 kept the Streamlit app booting and `evaluate.py` green. Commits are prefixed
 `[stage0]` / `[1.x]`, one task per commit (exceptions noted).
 
@@ -88,11 +88,11 @@ all DB-free / no API key required. New deps: `PuLP`, `shap` (pinned).
 avg-risk figure in the metrics table above shifted (44.4 with the old
 factor-based score; the signal composite is now the pipeline default).
 
-## Where the code differed from the handoff (and how I adapted)
+## Where the code differed from the original plan
 
-- **Missing `schema.sql`** (not mentioned in the handoff) — reconstructed it;
+- **Missing `schema.sql`** (not called out in the plan) — reconstructed it;
   this was the actual blocker to reproducibility.
-- **Dataset size**: handoff/README said 54 suppliers / 405 AVL / 2,100 POs; the
+- **Dataset size**: the earlier README said 54 suppliers / 405 AVL / 2,100 POs; the
   generator actually makes **18 / 135 / 700**. Reconciled everything to reality.
 - **RF was already single-split (not in-sample)**; the in-sample problem was the
   **SVM** (100% here, not the README's 95.9% — a stale run). CV applied to both.
